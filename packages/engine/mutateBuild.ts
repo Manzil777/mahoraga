@@ -1,4 +1,5 @@
 import type {
+  ArchetypeId,
   BootModifier,
   BootModifierId,
   BootSlot,
@@ -17,10 +18,16 @@ import type {
   SpellEntry,
   SpellId,
   ThreatTag,
+  ThreatTier,
   WaivableGuardId,
 } from '@mahoraga/data/types';
-import { ARCHETYPES, UNIVERSAL_DEFENSE_FALLBACKS } from './archetypes.ts';
+import {
+  ARCHETYPES,
+  FRONTLINE_ARCHETYPES,
+  UNIVERSAL_DEFENSE_FALLBACKS,
+} from './archetypes.ts';
 import { runGuards } from './guards.ts';
+import { resolveCandidateThreat } from './threatMatrix.ts';
 
 type RetributionId = Extract<BootModifier, { kind: 'retribution' }>['id'];
 type RoamBlessingId = Extract<BootModifier, { kind: 'roam_blessing' }>['id'];
@@ -308,6 +315,304 @@ function wouldCollide(
 interface PlannedItem {
   itemId: ItemId;
   origin: ItemSlot['origin'];
+  tier?: ThreatTier;
+  matchedEnemyIds?: HeroId[];
+  score?: number;
+  hitCount?: number;
+}
+
+interface ScoredCandidate {
+  itemId: ItemId;
+  effectiveTier: ThreatTier;
+  matchedEnemyIds: HeroId[];
+  hitCount: number;
+  score: number;
+}
+
+function computeDecay(
+  effectiveTier: ThreatTier,
+  defenseChannel: ItemTagEntry['defenseChannel'],
+  hitCount: number,
+  pickedInTier: Record<ThreatTier, number>,
+  coveredChannels: ReadonlySet<'physical' | 'magic'>,
+  archetypeId: ArchetypeId,
+): number {
+  const n = pickedInTier[effectiveTier];
+  if (n === 0) {
+    return 1;
+  }
+  if (effectiveTier === 'T1') {
+    if (FRONTLINE_ARCHETYPES.has(archetypeId)) {
+      return 0.75 ** n;
+    }
+    const isUncoveredChannel =
+      ((defenseChannel === 'physical' || defenseChannel === 'magic') &&
+        !coveredChannels.has(defenseChannel) &&
+        hitCount >= 2) ||
+      (defenseChannel === 'universal' &&
+        coveredChannels.size < 2 &&
+        hitCount >= 2);
+    return isUncoveredChannel ? 0.72 : 0.45 ** n;
+  }
+  return 0.6 ** n;
+}
+
+function compareScoredCandidates(
+  a: ScoredCandidate,
+  b: ScoredCandidate,
+  defaultFlexItems: readonly ItemId[],
+): number {
+  if (b.score !== a.score) {
+    return b.score - a.score;
+  }
+  if (b.hitCount !== a.hitCount) {
+    return b.hitCount - a.hitCount;
+  }
+  const aIdx = defaultFlexItems.indexOf(a.itemId);
+  const bIdx = defaultFlexItems.indexOf(b.itemId);
+  const aRank = aIdx === -1 ? Number.POSITIVE_INFINITY : aIdx;
+  const bRank = bIdx === -1 ? Number.POSITIVE_INFINITY : bIdx;
+  if (aRank !== bRank) {
+    return aRank - bRank;
+  }
+  return compareIds(a.itemId, b.itemId);
+}
+
+interface ScoringState {
+  hero: HeroEntry;
+  enemyIds: readonly HeroId[];
+  archetypeDamageClass: DamageClass;
+  defaultFlexItems: readonly ItemId[];
+  existingItems: readonly ItemTagEntry[];
+  concealActive: boolean;
+  waivedGuards: ReadonlySet<WaivableGuardId>;
+  used: ReadonlySet<ItemId>;
+  rejectedIds: ReadonlySet<ItemId>;
+  prunedIds: Set<ItemId>;
+  pickedInTier: Record<ThreatTier, number>;
+  coveredChannels: ReadonlySet<'physical' | 'magic'>;
+}
+
+function scoreStep3Candidates(
+  state: ScoringState,
+  bundle: DataBundle,
+): ScoredCandidate[] {
+  const hasGoldenStaff = state.existingItems.some(
+    (item) => item.id === 'golden_staff',
+  );
+  const scored: ScoredCandidate[] = [];
+
+  for (const candidateId of Object.keys(bundle.itemAffinity)) {
+    if (
+      state.used.has(candidateId) ||
+      state.rejectedIds.has(candidateId) ||
+      state.prunedIds.has(candidateId)
+    ) {
+      continue;
+    }
+
+    const affinityRow = getOwn(bundle.itemAffinity, candidateId);
+    const affinity = affinityRow
+      ? getOwn(affinityRow, state.hero.archetypeId)
+      : undefined;
+    if (affinity === undefined || !(affinity > 0)) {
+      continue;
+    }
+
+    const candidateItem = getOwn(bundle.items, candidateId);
+    if (!candidateItem || candidateItem.flags.includes('is_boots')) {
+      continue;
+    }
+
+    if (
+      wouldCollide(
+        candidateItem,
+        state.existingItems,
+        state.concealActive,
+        state.hero,
+        state.archetypeDamageClass,
+        state.waivedGuards,
+      )
+    ) {
+      state.prunedIds.add(candidateId);
+      continue;
+    }
+
+    let gsPenalty = 1;
+    if (hasGoldenStaff) {
+      if (candidateItem.goldenStaffInteraction === 'dead_value') {
+        state.prunedIds.add(candidateId);
+        continue;
+      }
+      if (
+        candidateItem.goldenStaffInteraction === 'converts_to_aspd' ||
+        candidateItem.goldenStaffInteraction === 'ult_passive_only'
+      ) {
+        gsPenalty = 0.65;
+      }
+    }
+
+    const resolution = resolveCandidateThreat(
+      candidateId,
+      { hero: state.hero, enemyIds: state.enemyIds },
+      bundle,
+    );
+    if (resolution === null || resolution.hitCount === 0) {
+      continue;
+    }
+
+    const vol = 1 + 0.12 * Math.min(resolution.hitCount - 1, 3);
+    const decay = computeDecay(
+      resolution.effectiveTier,
+      candidateItem.defenseChannel,
+      resolution.hitCount,
+      state.pickedInTier,
+      state.coveredChannels,
+      state.hero.archetypeId,
+    );
+    const score = resolution.tierBase * affinity * vol * decay * gsPenalty;
+
+    scored.push({
+      itemId: candidateId,
+      effectiveTier: resolution.effectiveTier,
+      matchedEnemyIds: resolution.matchedEnemyIds,
+      hitCount: resolution.hitCount,
+      score,
+    });
+  }
+
+  scored.sort((a, b) =>
+    compareScoredCandidates(a, b, state.defaultFlexItems),
+  );
+  return scored;
+}
+
+function pickFlexItems(
+  flexBudget: number,
+  hero: HeroEntry,
+  enemyIds: readonly HeroId[],
+  archetypeDamageClass: DamageClass,
+  defaultFlexItems: readonly ItemId[],
+  used: Set<ItemId>,
+  rejectedIds: ReadonlySet<ItemId>,
+  existingItems: ItemTagEntry[],
+  concealActive: boolean,
+  waivedGuards: ReadonlySet<WaivableGuardId>,
+  bundle: DataBundle,
+): PlannedItem[] {
+  const pickedInTier: Record<ThreatTier, number> = {
+    T1: 0,
+    T2: 0,
+    T3: 0,
+    T4: 0,
+  };
+  const coveredChannels = new Set<'physical' | 'magic'>();
+  const prunedIds = new Set<ItemId>();
+  const flexPicks: PlannedItem[] = [];
+
+  for (let iteration = 0; iteration < flexBudget; iteration += 1) {
+    const scored = scoreStep3Candidates(
+      {
+        hero,
+        enemyIds,
+        archetypeDamageClass,
+        defaultFlexItems,
+        existingItems,
+        concealActive,
+        waivedGuards,
+        used,
+        rejectedIds,
+        prunedIds,
+        pickedInTier,
+        coveredChannels,
+      },
+      bundle,
+    );
+    const top = scored[0];
+    if (!top) {
+      break;
+    }
+
+    const topItem = getOwn(bundle.items, top.itemId);
+    if (!topItem) {
+      break;
+    }
+
+    flexPicks.push({
+      itemId: top.itemId,
+      origin: 'flex',
+      tier: top.effectiveTier,
+      matchedEnemyIds: top.matchedEnemyIds,
+      score: top.score,
+      hitCount: top.hitCount,
+    });
+    used.add(top.itemId);
+    existingItems.push(topItem);
+    pickedInTier[top.effectiveTier] += 1;
+
+    if (top.effectiveTier === 'T1') {
+      if (topItem.defenseChannel === 'physical') {
+        coveredChannels.add('physical');
+      } else if (topItem.defenseChannel === 'magic') {
+        coveredChannels.add('magic');
+      } else if (topItem.defenseChannel === 'universal') {
+        coveredChannels.add('physical');
+        coveredChannels.add('magic');
+      }
+    }
+  }
+
+  return flexPicks;
+}
+
+function orderWithSurvivalPromotion(
+  coreItems: readonly PlannedItem[],
+  flexPicks: readonly PlannedItem[],
+  corePinPolicy: 'pin_all' | 'allow_slot4_survival',
+): PlannedItem[] {
+  if (corePinPolicy === 'pin_all') {
+    return [...coreItems, ...flexPicks];
+  }
+
+  const t1FlexIndex = flexPicks.findIndex(
+    (item) =>
+      item.origin === 'flex' &&
+      item.tier === 'T1' &&
+      ((item.hitCount ?? 0) >= 2 || (item.score ?? 0) >= 100),
+  );
+  if (t1FlexIndex === -1) {
+    return [...coreItems, ...flexPicks];
+  }
+
+  const t1Flex = flexPicks[t1FlexIndex];
+  if (!t1Flex) {
+    return [...coreItems, ...flexPicks];
+  }
+  const remainingFlex = flexPicks.filter((_, idx) => idx !== t1FlexIndex);
+
+  if (coreItems.length === 3) {
+    const [c0, c1, c2] = coreItems;
+    if (c0 && c1 && c2) {
+      return [c0, c1, t1Flex, c2, ...remainingFlex];
+    }
+  }
+  if (coreItems.length === 2) {
+    const [c0, c1] = coreItems;
+    if (c0 && c1) {
+      return [c0, c1, t1Flex, ...remainingFlex];
+    }
+  }
+  if (coreItems.length === 1) {
+    const [c0] = coreItems;
+    if (c0) {
+      return [c0, t1Flex, ...remainingFlex];
+    }
+  }
+  if (coreItems.length === 0) {
+    return [t1Flex, ...remainingFlex];
+  }
+
+  return [...coreItems, ...flexPicks];
 }
 
 export function mutateBuild(
@@ -365,7 +670,7 @@ export function mutateBuild(
     ? 'override'
     : 'core';
   const flexBudget = Math.max(0, 5 - coreIds.length);
-  const items: PlannedItem[] = coreIds.map((itemId) => ({
+  const coreItems: PlannedItem[] = coreIds.map((itemId) => ({
     itemId,
     origin: coreOrigin,
   }));
@@ -381,7 +686,22 @@ export function mutateBuild(
     }
   }
 
-  // Step 4: Baseline under-fill from defaultFlexItems, then UNIVERSAL_DEFENSE_FALLBACKS.
+  // Step 3: Coverage-aware iterative greedy pick-and-rescore.
+  const flexPicks = pickFlexItems(
+    flexBudget,
+    hero,
+    enemies.map((enemy) => enemy.id),
+    archetype.damageClass,
+    archetype.defaultFlexItems,
+    used,
+    rejectedIds,
+    existingItems,
+    concealActive,
+    waivedGuards,
+    bundle,
+  );
+
+  // Step 4: Under-fill from defaultFlexItems, then UNIVERSAL_DEFENSE_FALLBACKS.
   const fallbackSources: Array<{
     list: readonly ItemId[];
     origin: ItemSlot['origin'];
@@ -390,10 +710,9 @@ export function mutateBuild(
     { list: UNIVERSAL_DEFENSE_FALLBACKS, origin: 'fallback' },
   ];
 
-  let pickedFlex = 0;
   for (const source of fallbackSources) {
     for (const candidateId of source.list) {
-      if (pickedFlex >= flexBudget) {
+      if (flexPicks.length >= flexBudget) {
         break;
       }
       if (used.has(candidateId) || rejectedIds.has(candidateId)) {
@@ -417,10 +736,15 @@ export function mutateBuild(
       }
       used.add(candidateId);
       existingItems.push(candidateItem);
-      items.push({ itemId: candidateId, origin: source.origin });
-      pickedFlex += 1;
+      flexPicks.push({ itemId: candidateId, origin: source.origin });
     }
   }
+
+  const items: PlannedItem[] = orderWithSurvivalPromotion(
+    coreItems,
+    flexPicks,
+    archetype.corePinPolicy,
+  );
 
   // Step 5: Terminating guard DAG integration.
   const guardSlots: GuardSlotInput[] = [
@@ -466,15 +790,36 @@ export function mutateBuild(
     slotIndex: ItemSlot['slotIndex'],
     guardSlot: GuardSlotInput,
     planned: PlannedItem | undefined,
-  ): ItemSlot => ({
-    slotIndex,
-    kind: 'item',
-    itemId: guardSlot.itemId,
-    origin:
-      planned && guardSlot.itemId === planned.itemId
-        ? planned.origin
-        : 'fallback',
-  });
+  ): ItemSlot => {
+    if (planned && guardSlot.itemId === planned.itemId) {
+      if (
+        planned.origin === 'flex' &&
+        planned.tier !== undefined &&
+        planned.matchedEnemyIds !== undefined
+      ) {
+        return {
+          slotIndex,
+          kind: 'item',
+          itemId: guardSlot.itemId,
+          origin: 'flex',
+          tier: planned.tier,
+          matchedEnemyIds: [...planned.matchedEnemyIds],
+        };
+      }
+      return {
+        slotIndex,
+        kind: 'item',
+        itemId: guardSlot.itemId,
+        origin: planned.origin,
+      };
+    }
+    return {
+      slotIndex,
+      kind: 'item',
+      itemId: guardSlot.itemId,
+      origin: 'fallback',
+    };
+  };
 
   const slots: [BootSlot, ItemSlot, ItemSlot, ItemSlot, ItemSlot, ItemSlot] = [
     finalBootSlot,

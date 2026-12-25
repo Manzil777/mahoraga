@@ -936,3 +936,1014 @@ describe('mutateBuild (slice 06 baseline)', () => {
   it.todo('real-hero regression: Claude/Karrie (mm_trinity) pending real patch data');
   it.todo('real-hero regression: Kagura (mage_burst) pending real patch data');
 });
+
+describe('mutateBuild (slice 07 greedy flex picking & survival promotion)', () => {
+  const emptyAffinity = () => ({}) as Record<string, number>;
+
+  function makeAffinity(
+    entries: Record<string, Record<string, number>>,
+  ) {
+    const map: Record<string, Record<string, number>> = {};
+    for (const [itemId, row] of Object.entries(entries)) {
+      map[itemId] = { ...emptyAffinity(), ...row };
+    }
+    return map as Parameters<typeof createSyntheticMutateBundle>[0] extends {
+      itemAffinity?: infer T;
+    }
+      ? NonNullable<T>
+      : never;
+  }
+
+  it('scores greedy flex picks with PRD orthogonal (93.744) > T2 (85.0) > redundant T1 (63.0)', () => {
+    const heroes = {
+      e_mb_1: makeSyntheticHero('e_mb_1', { threatTags: ['magic_burst'] }),
+      e_mb_2: makeSyntheticHero('e_mb_2', { threatTags: ['magic_burst'] }),
+      e_mb_3: makeSyntheticHero('e_mb_3', { threatTags: ['magic_burst'] }),
+      e_phys_1: makeSyntheticHero('e_phys_1', { threatTags: ['phys_dive_burst'] }),
+      e_phys_2: makeSyntheticHero('e_phys_2', { threatTags: ['phys_dive_burst'] }),
+      e_heal: makeSyntheticHero('e_heal', { threatTags: ['heavy_heal_shield'] }),
+    };
+
+    // Synthetic affinities ONLY for sanity-check formula verification (not real MLBB data).
+    const bundle = createSyntheticMutateBundle({
+      heroes,
+      itemAffinity: makeAffinity({
+        // Iter 1: 100 * 1.25 * 1.12 * 1.00 = 140.0 (T1 physical, covers 'physical')
+        wind_of_nature: { mm_caster_pen: 1.25 },
+        // Iter 2: 100 * 1.05 * 1.24 * 0.72 = 93.744 (T1 universal orthogonal)
+        rose_gold_meteor: { mm_caster_pen: 1.05 },
+        // Iter 2/3: 85 * 1.00 * 1.00 * 1.00 = 85.0 (T2 anti-heal)
+        sea_halberd: { mm_caster_pen: 1.0 },
+        // Iter 2/3: 100 * 1.25 * 1.12 * 0.45 = 63.0 (T1 physical redundant)
+        antique_cuirass: { mm_caster_pen: 1.25 },
+      }),
+    });
+
+    const result = mutateBuild(
+      {
+        heroId: 'synthetic_mm_caster_pen',
+        role: 'gold',
+        enemyIds: ['e_mb_1', 'e_mb_2', 'e_mb_3', 'e_phys_1', 'e_phys_2', 'e_heal'],
+      },
+      bundle,
+    );
+
+    // mm_caster_pen has C=2 (core: blade_of_the_heptaseas, malefic_roar), flexBudget=3.
+    expect(result.guardLogs.filter((log) => log.severity === 'error')).toEqual([]);
+    expect(result.slots.slice(1)).toEqual([
+      { slotIndex: 2, kind: 'item', itemId: 'blade_of_the_heptaseas', origin: 'core' },
+      { slotIndex: 3, kind: 'item', itemId: 'malefic_roar', origin: 'core' },
+      {
+        slotIndex: 4,
+        kind: 'item',
+        itemId: 'wind_of_nature',
+        origin: 'flex',
+        tier: 'T1',
+        matchedEnemyIds: ['e_phys_1', 'e_phys_2'],
+      },
+      {
+        slotIndex: 5,
+        kind: 'item',
+        itemId: 'rose_gold_meteor',
+        origin: 'flex',
+        tier: 'T1',
+        matchedEnemyIds: ['e_mb_1', 'e_mb_2', 'e_mb_3'],
+      },
+      {
+        slotIndex: 6,
+        kind: 'item',
+        itemId: 'sea_halberd',
+        origin: 'flex',
+        tier: 'T2',
+        matchedEnemyIds: ['e_heal'],
+      },
+    ]);
+  });
+
+  it('promotes t1Flex for C in {0, 1, 2, 3}, skips C > 3 and pin_all, and checks pick-time gate', () => {
+    const heroes = {
+      e_mb_1: makeSyntheticHero('e_mb_1', { threatTags: ['magic_burst'] }),
+      e_mb_2: makeSyntheticHero('e_mb_2', { threatTags: ['magic_burst'] }),
+      e_heal_1: makeSyntheticHero('e_heal_1', { threatTags: ['heavy_heal_shield'] }),
+      e_heal_2: makeSyntheticHero('e_heal_2', { threatTags: ['heavy_heal_shield'] }),
+      e_heal_3: makeSyntheticHero('e_heal_3', { threatTags: ['heavy_heal_shield'] }),
+    };
+
+    // C=3, allow_slot4_survival (mage_burst):
+    // glowing_wand T2 scores 85 * 1.15 * 1.24 = 121.21 (pick 1),
+    // winter_crown T1 h=2 scores 100 * 0.8 * 1.12 = 89.6 < 100 (pick 2, still qualifies via h>=2!).
+    // t1Flex promotes to Slot 4, right-shifting core[2] (holy_crystal) to Slot 5!
+    const c3Bundle = createSyntheticMutateBundle({
+      heroes,
+      itemAffinity: makeAffinity({
+        glowing_wand: { mage_burst: 1.15 },
+        winter_crown: { mage_burst: 0.8 },
+      }),
+    });
+    const c3Result = mutateBuild(
+      {
+        heroId: 'synthetic_mage_burst',
+        role: 'mid',
+        enemyIds: ['e_mb_1', 'e_mb_2', 'e_heal_1', 'e_heal_2', 'e_heal_3'],
+      },
+      c3Bundle,
+    );
+    expect(c3Result.slots.slice(1)).toEqual([
+      { slotIndex: 2, kind: 'item', itemId: 'genius_wand', origin: 'core' },
+      { slotIndex: 3, kind: 'item', itemId: 'lightning_truncheon', origin: 'core' },
+      {
+        slotIndex: 4,
+        kind: 'item',
+        itemId: 'winter_crown',
+        origin: 'flex',
+        tier: 'T1',
+        matchedEnemyIds: ['e_mb_1', 'e_mb_2'],
+      },
+      { slotIndex: 5, kind: 'item', itemId: 'holy_crystal', origin: 'core' },
+      {
+        slotIndex: 6,
+        kind: 'item',
+        itemId: 'glowing_wand',
+        origin: 'flex',
+        tier: 'T2',
+        matchedEnemyIds: ['e_heal_1', 'e_heal_2', 'e_heal_3'],
+      },
+    ]);
+
+    // C=2 (mage_dps_burn): t1Flex lands at Slot 4 ahead of higher-scoring T3/T4/T2 flex pick.
+    // Use wishing_lantern (T3 via high_hp_tank) since glowing_wand is already core.
+    const c2Bundle = createSyntheticMutateBundle({
+      heroes: {
+        ...heroes,
+        e_tank_1: makeSyntheticHero('e_tank_1', { threatTags: ['high_hp_tank'] }),
+        e_tank_2: makeSyntheticHero('e_tank_2', { threatTags: ['high_hp_tank'] }),
+        e_tank_3: makeSyntheticHero('e_tank_3', { threatTags: ['high_hp_tank'] }),
+      },
+      itemAffinity: makeAffinity({
+        // T3 h=3: 70 * 1.25 * 1.24 = 108.5 (pick 1)
+        wishing_lantern: { mage_dps_burn: 1.25 },
+        // T1 h=1: 100 * 1.00 * 1.00 = 100.0 (pick 2, qualifies via score >= 100!)
+        winter_crown: { mage_dps_burn: 1.0 },
+      }),
+    });
+    const c2Result = mutateBuild(
+      {
+        heroId: 'synthetic_mage_dps_burn',
+        role: 'mid',
+        enemyIds: ['e_mb_1', 'e_tank_1', 'e_tank_2', 'e_tank_3'],
+      },
+      c2Bundle,
+    );
+    expect(c2Result.slots.slice(1).map((s) => s.itemId)).toEqual([
+      'enchanted_talisman',
+      'glowing_wand',
+      'winter_crown',
+      'wishing_lantern',
+      'ice_queen_wand',
+    ]);
+    expect(c2Result.slots[3]).toMatchObject({
+      slotIndex: 4,
+      origin: 'flex',
+      tier: 'T1',
+      matchedEnemyIds: ['e_mb_1'],
+    });
+
+    // C=1 (tank_jungle): t1Flex (h=2, score < 100) promotes to Slot 3 ahead of higher-scoring T2.
+    const c1Bundle = createSyntheticMutateBundle({
+      heroes,
+      itemAffinity: makeAffinity({
+        dominance_ice: { tank_jungle: 1.2 }, // T2 h=3 -> 126.48
+        valkyries_shield: { tank_jungle: 0.7 }, // T1 h=2 -> 78.4 < 100
+      }),
+    });
+    const c1Result = mutateBuild(
+      {
+        heroId: 'synthetic_tank_jungle',
+        role: 'jungle',
+        enemyIds: ['e_mb_1', 'e_mb_2', 'e_heal_1', 'e_heal_2', 'e_heal_3'],
+      },
+      c1Bundle,
+    );
+    expect(c1Result.slots.slice(1).map((s) => s.itemId)).toEqual([
+      'guardian_helmet',
+      'valkyries_shield',
+      'dominance_ice',
+      'antique_cuirass',
+      'radiant_armor',
+    ]);
+
+    // C=0 (tank_roam, non-conceal via forcedBlessing): t1Flex promotes to Slot 2.
+    const c0Bundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: {
+        synthetic_tank_roam: {
+          heroId: 'synthetic_tank_roam',
+          patchVerified: 'synthetic-0.0.0',
+          forcedBlessing: 'favor',
+        },
+      },
+      itemAffinity: makeAffinity({
+        dominance_ice: { tank_roam: 1.2 }, // T2 h=3 -> 126.48
+        valkyries_shield: { tank_roam: 0.7 }, // T1 h=2 -> 78.4
+      }),
+    });
+    const c0Result = mutateBuild(
+      {
+        heroId: 'synthetic_tank_roam',
+        role: 'roam',
+        enemyIds: ['e_mb_1', 'e_mb_2', 'e_heal_1', 'e_heal_2', 'e_heal_3'],
+      },
+      c0Bundle,
+    );
+    expect(c0Result.slots.slice(1).map((s) => s.itemId)).toEqual([
+      'valkyries_shield',
+      'dominance_ice',
+      'antique_cuirass',
+      'guardian_helmet',
+      'immortality',
+    ]);
+
+    // h_i === 1 && score < 100 does NOT promote.
+    const noPromoteBundle = createSyntheticMutateBundle({
+      heroes,
+      itemAffinity: makeAffinity({
+        glowing_wand: { mage_burst: 1.2 }, // T2 h=3 -> 126.48
+        winter_crown: { mage_burst: 0.9 }, // T1 h=1 -> 90.0 < 100
+      }),
+    });
+    const noPromoteResult = mutateBuild(
+      {
+        heroId: 'synthetic_mage_burst',
+        role: 'mid',
+        enemyIds: ['e_mb_1', 'e_heal_1', 'e_heal_2', 'e_heal_3'],
+      },
+      noPromoteBundle,
+    );
+    expect(noPromoteResult.slots.slice(1).map((s) => s.itemId)).toEqual([
+      'genius_wand',
+      'lightning_truncheon',
+      'holy_crystal',
+      'glowing_wand',
+      'winter_crown',
+    ]);
+
+    // pin_all (mm_trinity) NEVER promotes even when t1Flex has h >= 2 and score >= 100.
+    const pinAllBundle = createSyntheticMutateBundle({
+      heroes,
+      itemAffinity: makeAffinity({
+        sea_halberd: { mm_trinity: 1.2 }, // T2 h=3 -> 126.48
+        rose_gold_meteor: { mm_trinity: 1.05 }, // T1 h=2 -> 117.6
+      }),
+    });
+    const pinAllResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_trinity',
+        role: 'gold',
+        enemyIds: ['e_mb_1', 'e_mb_2', 'e_heal_1', 'e_heal_2', 'e_heal_3'],
+      },
+      pinAllBundle,
+    );
+    expect(pinAllResult.slots.slice(1).map((s) => s.itemId)).toEqual([
+      'corrosion_scythe',
+      'demon_hunter_sword',
+      'golden_staff',
+      'sea_halberd',
+      'rose_gold_meteor',
+    ]);
+
+    // C > 3 (coreOverrides with 4 items) never crashes or shifts core items.
+    const c4Bundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: {
+        synthetic_mage_burst: {
+          heroId: 'synthetic_mage_burst',
+          patchVerified: 'synthetic-0.0.0',
+          coreOverrides: [
+            'genius_wand',
+            'lightning_truncheon',
+            'holy_crystal',
+            'blood_wings',
+          ],
+        },
+      },
+      itemAffinity: makeAffinity({
+        winter_crown: { mage_burst: 1.1 },
+      }),
+    });
+    const c4Result = mutateBuild(
+      {
+        heroId: 'synthetic_mage_burst',
+        role: 'mid',
+        enemyIds: ['e_mb_1', 'e_mb_2'],
+      },
+      c4Bundle,
+    );
+    expect(c4Result.slots.slice(1)).toEqual([
+      { slotIndex: 2, kind: 'item', itemId: 'genius_wand', origin: 'override' },
+      { slotIndex: 3, kind: 'item', itemId: 'lightning_truncheon', origin: 'override' },
+      { slotIndex: 4, kind: 'item', itemId: 'holy_crystal', origin: 'override' },
+      { slotIndex: 5, kind: 'item', itemId: 'blood_wings', origin: 'override' },
+      {
+        slotIndex: 6,
+        kind: 'item',
+        itemId: 'winter_crown',
+        origin: 'flex',
+        tier: 'T1',
+        matchedEnemyIds: ['e_mb_1', 'e_mb_2'],
+      },
+    ]);
+    for (const slot of c4Result.slots.slice(1, 5)) {
+      expect('tier' in slot).toBe(false);
+      expect('matchedEnemyIds' in slot).toBe(false);
+    }
+    for (const slot of c3Result.slots.slice(1)) {
+      if (slot.kind === 'item' && slot.origin !== 'flex') {
+        expect('tier' in slot).toBe(false);
+        expect('matchedEnemyIds' in slot).toBe(false);
+      }
+    }
+  });
+
+  it('keeps coveredChannels empty initially and marks both channels for universal T1 flex', () => {
+    const heroes = {
+      e_phys_1: makeSyntheticHero('e_phys_1', { threatTags: ['phys_dive_burst'] }),
+      e_phys_2: makeSyntheticHero('e_phys_2', { threatTags: ['phys_dive_burst'] }),
+      e_mdps_1: makeSyntheticHero('e_mdps_1', { threatTags: ['magic_dps'] }),
+      e_mdps_2: makeSyntheticHero('e_mdps_2', { threatTags: ['magic_dps'] }),
+      e_mb_1: makeSyntheticHero('e_mb_1', { threatTags: ['magic_burst'] }),
+      e_mb_2: makeSyntheticHero('e_mb_2', { threatTags: ['magic_burst'] }),
+      e_heal: makeSyntheticHero('e_heal', { threatTags: ['heavy_heal_shield'] }),
+    };
+
+    // tough_boots (magic) + valkyries_shield (magic defensive core) must NOT mark 'magic' covered.
+    // Pick 1: wind_of_nature (physical, T1, h=2 -> 140.0).
+    // Pick 2: radiant_armor (magic, T1, h=2 -> 100 * 1.0 * 1.12 * 0.72 = 80.64)
+    //   beats sea_halberd (T2, h=1 -> 85 * 0.94 = 79.9).
+    const magicBootAndCoreBundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: {
+        synthetic_mm_caster_pen: {
+          heroId: 'synthetic_mm_caster_pen',
+          patchVerified: 'synthetic-0.0.0',
+          forcedBoots: 'tough_boots',
+          coreOverrides: ['valkyries_shield', 'malefic_roar'],
+        },
+      },
+      itemAffinity: makeAffinity({
+        wind_of_nature: { mm_caster_pen: 1.25 },
+        radiant_armor: { mm_caster_pen: 1.0 },
+        sea_halberd: { mm_caster_pen: 0.94 },
+      }),
+    });
+    const magicBootResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_caster_pen',
+        role: 'gold',
+        enemyIds: ['e_phys_1', 'e_phys_2', 'e_mdps_1', 'e_mdps_2', 'e_heal'],
+      },
+      magicBootAndCoreBundle,
+    );
+    expect(magicBootResult.slots[0].itemId).toBe('tough_boots');
+    expect(magicBootResult.slots.slice(3).map((s) => s.itemId)).toEqual([
+      'wind_of_nature',
+      'radiant_armor',
+      'sea_halberd',
+    ]);
+
+    // warrior_boots (physical) + antique_cuirass (physical defensive core) must NOT mark 'physical' covered.
+    const physBootAndCoreBundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: {
+        synthetic_mm_caster_pen: {
+          heroId: 'synthetic_mm_caster_pen',
+          patchVerified: 'synthetic-0.0.0',
+          forcedBoots: 'warrior_boots',
+          coreOverrides: ['antique_cuirass', 'malefic_roar'],
+        },
+      },
+      itemAffinity: makeAffinity({
+        radiant_armor: { mm_caster_pen: 1.25 },
+        wind_of_nature: { mm_caster_pen: 1.0 },
+        sea_halberd: { mm_caster_pen: 0.94 },
+      }),
+    });
+    const physBootResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_caster_pen',
+        role: 'gold',
+        enemyIds: ['e_phys_1', 'e_phys_2', 'e_mdps_1', 'e_mdps_2', 'e_heal'],
+      },
+      physBootAndCoreBundle,
+    );
+    expect(physBootResult.slots[0].itemId).toBe('warrior_boots');
+    expect(physBootResult.slots.slice(3).map((s) => s.itemId)).toEqual([
+      'radiant_armor',
+      'wind_of_nature',
+      'sea_halberd',
+    ]);
+
+    // Picking a 'universal' T1 flex item marks BOTH 'physical' and 'magic' covered.
+    // Pick 1: rose_gold_meteor (universal, T1, h=2 -> 140.0).
+    // Both wind_of_nature (physical, h=2 -> 50.4) and radiant_armor (magic, h=2 -> 50.4)
+    // become redundant (0.45^1) and lose to sea_halberd (T2, h=1 -> 68.0).
+    const universalBundle = createSyntheticMutateBundle({
+      heroes,
+      itemAffinity: makeAffinity({
+        rose_gold_meteor: { mm_caster_pen: 1.25 },
+        wind_of_nature: { mm_caster_pen: 1.0 },
+        radiant_armor: { mm_caster_pen: 1.0 },
+        sea_halberd: { mm_caster_pen: 0.8 },
+      }),
+    });
+    const universalResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_caster_pen',
+        role: 'gold',
+        enemyIds: ['e_mb_1', 'e_mb_2', 'e_phys_1', 'e_phys_2', 'e_mdps_1', 'e_mdps_2', 'e_heal'],
+      },
+      universalBundle,
+    );
+    expect(universalResult.slots.slice(3).map((s) => s.itemId)).toEqual([
+      'rose_gold_meteor',
+      'sea_halberd',
+      'wind_of_nature',
+    ]);
+  });
+
+  it('applies carry h<2 redundant decay, 0.45^n, frontline 0.75^n, non-T1 0.60^n, vol cap at 1.36, and skips h=0 / affinity<=0', () => {
+    const heroes = {
+      e_phys_1: makeSyntheticHero('e_phys_1', { threatTags: ['phys_dive_burst'] }),
+      e_phys_2: makeSyntheticHero('e_phys_2', { threatTags: ['phys_dive_burst'] }),
+      e_mdps_1: makeSyntheticHero('e_mdps_1', { threatTags: ['magic_dps'] }),
+      e_mb_1: makeSyntheticHero('e_mb_1', { threatTags: ['magic_burst'] }),
+      e_mb_2: makeSyntheticHero('e_mb_2', { threatTags: ['magic_burst'] }),
+      e_mb_5: makeSyntheticHero('e_mb_5', { threatTags: ['magic_burst'] }),
+      e_heal: makeSyntheticHero('e_heal', { threatTags: ['heavy_heal_shield'] }),
+      e_armor: makeSyntheticHero('e_armor', { threatTags: ['high_armor_stack'] }),
+      e_poke: makeSyntheticHero('e_poke', { threatTags: ['poke_siege'] }),
+      e_crit: makeSyntheticHero('e_crit', { threatTags: ['crit_mm'] }),
+    };
+
+    // Carry orthogonal with h_i = 1 gets redundant 0.45 (45.0), NOT 0.72 (72.0).
+    // Sea Halberd T2 scores 85 * 0.7 = 59.5, sitting cleanly between 45.0 and 72.0.
+    const h1ChannelBundle = createSyntheticMutateBundle({
+      heroes,
+      itemAffinity: makeAffinity({
+        wind_of_nature: { mm_caster_pen: 1.25 }, // T1 phys h=2 -> 140.0
+        radiant_armor: { mm_caster_pen: 1.0 }, // T1 magic h=1 -> 45.0 (redundant)
+        sea_halberd: { mm_caster_pen: 0.7 }, // T2 h=1 -> 59.5
+      }),
+    });
+    const h1ChannelResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_caster_pen',
+        role: 'gold',
+        enemyIds: ['e_phys_1', 'e_phys_2', 'e_mdps_1', 'e_heal'],
+      },
+      h1ChannelBundle,
+    );
+    expect(h1ChannelResult.slots.slice(3).map((s) => s.itemId)).toEqual([
+      'wind_of_nature',
+      'sea_halberd',
+      'radiant_armor',
+    ]);
+
+    const h1UniversalBundle = createSyntheticMutateBundle({
+      heroes,
+      itemAffinity: makeAffinity({
+        wind_of_nature: { mm_caster_pen: 1.25 }, // T1 phys h=2 -> 140.0
+        rose_gold_meteor: { mm_caster_pen: 1.0 }, // T1 universal h=1 -> 45.0 (redundant)
+        sea_halberd: { mm_caster_pen: 0.7 }, // T2 h=1 -> 59.5
+      }),
+    });
+    const h1UniversalResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_caster_pen',
+        role: 'gold',
+        enemyIds: ['e_phys_1', 'e_phys_2', 'e_mb_1', 'e_heal'],
+      },
+      h1UniversalBundle,
+    );
+    expect(h1UniversalResult.slots.slice(3).map((s) => s.itemId)).toEqual([
+      'wind_of_nature',
+      'sea_halberd',
+      'rose_gold_meteor',
+    ]);
+
+    // Carry 2nd redundant T1 uses 0.45^2 = 0.2025 (27.216), NOT 0.45 (60.48).
+    // fighter_burst has C=1, flexBudget=4.
+    const powBundle = createSyntheticMutateBundle({
+      heroes,
+      itemAffinity: makeAffinity({
+        rose_gold_meteor: { fighter_burst: 1.25 }, // iter 1: 140.0 (n->1, covers both)
+        wind_of_nature: { fighter_burst: 1.2 }, // iter 2: 100*1.2*1.12*0.45 = 60.48 (n->2)
+        antique_cuirass: { fighter_burst: 1.2 }, // iter 3: 100*1.2*1.12*0.45^2 = 27.216
+        sea_halberd: { fighter_burst: 0.5 }, // iter 3: 85*0.5 = 42.5 (> 27.216, < 60.48)
+      }),
+    });
+    const powResult = mutateBuild(
+      {
+        heroId: 'synthetic_fighter_burst',
+        role: 'exp',
+        enemyIds: ['e_mb_1', 'e_mb_2', 'e_phys_1', 'e_phys_2', 'e_heal'],
+      },
+      powBundle,
+    );
+    expect(powResult.slots.slice(2).map((s) => s.itemId)).toEqual([
+      'rose_gold_meteor',
+      'antique_cuirass',
+      'sea_halberd',
+      'wind_of_nature',
+    ]);
+
+    // Frontline (tank_roam, C=0, flexBudget=5) applies 0.75^n on T1 even when channel covered & h=1.
+    // Iter 1: antique_cuirass (T1 phys h=1 -> 120.0, n->1)
+    // Iter 2: valkyries_shield ties blade_armor at 100*0.75 = 75.0 (> dominance_ice 68.0);
+    //   valkyries_shield wins via tank_roam defaultFlexItems index (2 vs Infinity), n->2.
+    // Iter 3: dominance_ice (T2 h=1 -> 68.0 > blade_armor 56.25)
+    // Iter 4: blade_armor (T1 phys h=1 -> 100*0.75^2 = 56.25 > oracle 52.25)
+    // Iter 5: oracle (T4 h=1 -> 55*0.95 = 52.25)
+    const frontlineBundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: {
+        synthetic_tank_roam: {
+          heroId: 'synthetic_tank_roam',
+          patchVerified: 'synthetic-0.0.0',
+          forcedBlessing: 'favor',
+        },
+      },
+      itemAffinity: makeAffinity({
+        antique_cuirass: { tank_roam: 1.2 },
+        blade_armor: { tank_roam: 1.0 },
+        dominance_ice: { tank_roam: 0.8 },
+        valkyries_shield: { tank_roam: 1.0 },
+        oracle: { tank_roam: 0.95 },
+      }),
+    });
+    const frontlineResult = mutateBuild(
+      {
+        heroId: 'synthetic_tank_roam',
+        role: 'roam',
+        enemyIds: ['e_phys_1', 'e_crit', 'e_heal', 'e_mb_1'],
+      },
+      frontlineBundle,
+    );
+    expect(frontlineResult.slots.slice(1).map((s) => s.itemId)).toEqual([
+      'antique_cuirass',
+      'valkyries_shield',
+      'dominance_ice',
+      'blade_armor',
+      'oracle',
+    ]);
+
+    // Non-T1 (T4) decay applies 0.60^n:
+    // fighter_burst (C=1, flexBudget=4, defaultFlexItems includes 'immortality' at index 4):
+    // Iter 1: immortality wins 66.0 tie via defaultFlexItems index (4 vs Infinity), n->1.
+    // Iter 2: chastise_pauldron beats oracle at 55*1.2*0.60 = 39.6 via lexical order, n->2.
+    // Iter 3: malefic_gun (T3 h=1 -> 70*0.4 = 28.0 > oracle 55*1.2*0.36 = 23.76).
+    // Iter 4: oracle (T4 h=1 -> 23.76).
+    const nonT1Bundle = createSyntheticMutateBundle({
+      heroes,
+      itemAffinity: makeAffinity({
+        chastise_pauldron: { fighter_burst: 1.2 },
+        oracle: { fighter_burst: 1.2 },
+        immortality: { fighter_burst: 1.2 },
+        malefic_gun: { fighter_burst: 0.4 },
+      }),
+    });
+    const nonT1Result = mutateBuild(
+      {
+        heroId: 'synthetic_fighter_burst',
+        role: 'exp',
+        enemyIds: ['e_crit', 'e_poke', 'e_armor', 'e_phys_1'],
+      },
+      nonT1Bundle,
+    );
+    expect(nonT1Result.slots.slice(2).map((s) => s.itemId)).toEqual([
+      'immortality',
+      'chastise_pauldron',
+      'malefic_gun',
+      'oracle',
+    ]);
+
+    // vol(h) caps at 1.36 for 4+ enemies:
+    // valkyries_shield hits 5 magic_burst (vol=1.36 -> 136.0);
+    // antique_cuirass hits 4 phys_dive_burst (vol=1.36, affinity 1.01 -> 137.36 > 136.0).
+    const volCapBundle = createSyntheticMutateBundle({
+      heroes: {
+        ...heroes,
+        e_dual_1: makeSyntheticHero('e_dual_1', {
+          threatTags: ['magic_burst', 'phys_dive_burst'],
+        }),
+        e_dual_2: makeSyntheticHero('e_dual_2', {
+          threatTags: ['magic_burst', 'phys_dive_burst'],
+        }),
+        e_dual_3: makeSyntheticHero('e_dual_3', {
+          threatTags: ['magic_burst', 'phys_dive_burst'],
+        }),
+        e_dual_4: makeSyntheticHero('e_dual_4', {
+          threatTags: ['magic_burst', 'phys_dive_burst'],
+        }),
+      },
+      itemAffinity: makeAffinity({
+        valkyries_shield: { mm_caster_pen: 1.0 },
+        antique_cuirass: { mm_caster_pen: 1.01 },
+        // zero-hit (no high_hp_tank in enemyIds) and affinity <= 0 must be skipped.
+        demon_hunter_sword: { mm_caster_pen: 1.25 },
+        sea_halberd: { mm_caster_pen: 0 },
+        oracle: { mm_caster_pen: -1.0 },
+      }),
+    });
+    const volCapResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_caster_pen',
+        role: 'gold',
+        enemyIds: ['e_dual_1', 'e_dual_2', 'e_dual_3', 'e_dual_4', 'e_mb_5'],
+      },
+      volCapBundle,
+    );
+    expect(volCapResult.slots.slice(3, 5).map((s) => s.itemId)).toEqual([
+      'antique_cuirass',
+      'valkyries_shield',
+    ]);
+    expect(volCapResult.slots[5]).toEqual({
+      slotIndex: 6,
+      kind: 'item',
+      itemId: 'blade_of_despair',
+      origin: 'default_flex',
+    });
+  });
+
+  it('skips dead_value and applies 0.65 penalty for converts_to_aspd and ult_passive_only under golden_staff', () => {
+    const heroes = {
+      e_phys: makeSyntheticHero('e_phys', { threatTags: ['phys_dive_burst'] }),
+      e_mb: makeSyntheticHero('e_mb', { threatTags: ['magic_burst'] }),
+      e_heal: makeSyntheticHero('e_heal', { threatTags: ['heavy_heal_shield'] }),
+      e_armor: makeSyntheticHero('e_armor', { threatTags: ['high_armor_stack'] }),
+    };
+
+    const baseItems = createSyntheticMutateBundle().items;
+    const customItems = {
+      wind_of_nature: {
+        ...baseItems.wind_of_nature!,
+        flags: ['is_active_equipment', 'defensive', 'has_crit_stat'] as (
+          | 'is_active_equipment'
+          | 'defensive'
+          | 'has_crit_stat'
+        )[],
+        goldenStaffInteraction: 'dead_value' as const,
+      },
+      rose_gold_meteor: {
+        ...baseItems.rose_gold_meteor!,
+        flags: ['defensive', 'has_crit_stat'] as ('defensive' | 'has_crit_stat')[],
+        goldenStaffInteraction: 'converts_to_aspd' as const,
+      },
+      antique_cuirass: {
+        ...baseItems.antique_cuirass!,
+        flags: ['defensive', 'has_crit_stat'] as ('defensive' | 'has_crit_stat')[],
+        goldenStaffInteraction: 'ult_passive_only' as const,
+      },
+    };
+
+    const bundle = createSyntheticMutateBundle({
+      heroes,
+      items: customItems,
+      // Waive NO_CRIT_WITH_GOLDEN_STAFF to prove Step 3 gsPenalty still skips dead_value.
+      overrides: {
+        synthetic_mm_trinity: {
+          heroId: 'synthetic_mm_trinity',
+          patchVerified: 'synthetic-0.0.0',
+          waivers: [
+            {
+              guardId: 'NO_CRIT_WITH_GOLDEN_STAFF',
+              reason: 'synthetic gs skip check',
+              verifiedPatch: 'synthetic-0.0.0',
+            },
+          ],
+        },
+      },
+      itemAffinity: makeAffinity({
+        // dead_value -> skipped (0) even with waiver
+        wind_of_nature: { mm_trinity: 1.25 },
+        // ult_passive_only -> 100 * 1.2 * 0.65 = 78.0 (< 80.75)
+        antique_cuirass: { mm_trinity: 1.2 },
+        // converts_to_aspd -> 100 * 1.0 * 0.65 = 65.0 (< 70.0)
+        rose_gold_meteor: { mm_trinity: 1.0 },
+        // T2 -> 85 * 0.95 = 80.75
+        sea_halberd: { mm_trinity: 0.95 },
+        // T3 -> 70 * 1.0 = 70.0
+        malefic_gun: { mm_trinity: 1.0 },
+      }),
+    });
+
+    const result = mutateBuild(
+      {
+        heroId: 'synthetic_mm_trinity',
+        role: 'gold',
+        enemyIds: ['e_phys', 'e_mb', 'e_heal', 'e_armor'],
+      },
+      bundle,
+    );
+    expect(result.slots.slice(4).map((s) => s.itemId)).toEqual([
+      'sea_halberd',
+      'antique_cuirass',
+    ]);
+
+    // Ban antique_cuirass and sea_halberd: malefic_gun (70.0) beats rose_gold_meteor (65.0),
+    // proving converts_to_aspd also took 0.65 instead of 1.0 (100.0).
+    const convertsBundle = createSyntheticMutateBundle({
+      heroes,
+      items: customItems,
+      overrides: {
+        synthetic_mm_trinity: {
+          heroId: 'synthetic_mm_trinity',
+          patchVerified: 'synthetic-0.0.0',
+          bannedItems: ['antique_cuirass', 'sea_halberd'],
+        },
+      },
+      itemAffinity: bundle.itemAffinity,
+    });
+    const convertsResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_trinity',
+        role: 'gold',
+        enemyIds: ['e_phys', 'e_mb', 'e_heal', 'e_armor'],
+      },
+      convertsBundle,
+    );
+    expect(convertsResult.slots.slice(4).map((s) => s.itemId)).toEqual([
+      'malefic_gun',
+      'rose_gold_meteor',
+    ]);
+  });
+
+  it('prunes colliding candidates in-loop from boot conceal, core, and prior flex picks while honoring waivers', () => {
+    const heroes = {
+      e_mb: makeSyntheticHero('e_mb', { threatTags: ['magic_burst'] }),
+      e_phys: makeSyntheticHero('e_phys', { threatTags: ['phys_dive_burst'] }),
+      e_heal: makeSyntheticHero('e_heal', { threatTags: ['heavy_heal_shield'] }),
+      e_armor: makeSyntheticHero('e_armor', { threatTags: ['high_armor_stack'] }),
+    };
+
+    // Roam conceal setter: winter_crown outscores valkyries_shield but is pruned in Step 3.
+    const concealBundle = createSyntheticMutateBundle({
+      heroes,
+      itemAffinity: makeAffinity({
+        winter_crown: { tank_roam: 1.25 },
+        valkyries_shield: { tank_roam: 1.0 },
+      }),
+    });
+    const concealResult = mutateBuild(
+      { heroId: 'synthetic_tank_roam', role: 'roam', enemyIds: ['e_mb'] },
+      concealBundle,
+    );
+    expect(concealResult.guardLogs.filter((log) => log.severity === 'error')).toEqual([]);
+    expect(concealResult.slots[1]).toEqual({
+      slotIndex: 2,
+      kind: 'item',
+      itemId: 'valkyries_shield',
+      origin: 'flex',
+      tier: 'T1',
+      matchedEnemyIds: ['e_mb'],
+    });
+
+    // Waiving SINGLE_ACTIVE_EQUIPMENT lets Step 3 pick winter_crown alongside conceal.
+    const waivedBundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: {
+        synthetic_tank_roam: {
+          heroId: 'synthetic_tank_roam',
+          patchVerified: 'synthetic-0.0.0',
+          waivers: [
+            {
+              guardId: 'SINGLE_ACTIVE_EQUIPMENT',
+              reason: 'synthetic conceal waiver',
+              verifiedPatch: 'synthetic-0.0.0',
+            },
+          ],
+        },
+      },
+      itemAffinity: concealBundle.itemAffinity,
+    });
+    const waivedResult = mutateBuild(
+      { heroId: 'synthetic_tank_roam', role: 'roam', enemyIds: ['e_mb'] },
+      waivedBundle,
+    );
+    expect(waivedResult.slots[1]).toMatchObject({
+      slotIndex: 2,
+      itemId: 'winter_crown',
+      origin: 'flex',
+      tier: 'T1',
+    });
+    expect(waivedResult.guardLogs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          guardId: 'SINGLE_ACTIVE_EQUIPMENT',
+          severity: 'waived',
+        }),
+      ]),
+    );
+
+    // Core sea_halberd (lifebane) + malefic_roar (uniquePassiveIds) + winter_crown (active)
+    // prune dominance_ice, malefic_gun, and wind_of_nature inside Step 3.
+    const corePruneBundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: {
+        synthetic_mm_trinity: {
+          heroId: 'synthetic_mm_trinity',
+          patchVerified: 'synthetic-0.0.0',
+          coreOverrides: ['sea_halberd', 'malefic_roar', 'winter_crown'],
+        },
+      },
+      itemAffinity: makeAffinity({
+        dominance_ice: { mm_trinity: 1.25 },
+        malefic_gun: { mm_trinity: 1.25 },
+        wind_of_nature: { mm_trinity: 1.25 },
+        rose_gold_meteor: { mm_trinity: 0.9 },
+        antique_cuirass: { mm_trinity: 0.8 },
+      }),
+    });
+    const corePruneResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_trinity',
+        role: 'gold',
+        enemyIds: ['e_mb', 'e_phys', 'e_heal', 'e_armor'],
+      },
+      corePruneBundle,
+    );
+    expect(corePruneResult.guardLogs.filter((log) => log.severity === 'error')).toEqual([]);
+    expect(corePruneResult.slots.slice(4)).toEqual([
+      {
+        slotIndex: 5,
+        kind: 'item',
+        itemId: 'rose_gold_meteor',
+        origin: 'flex',
+        tier: 'T1',
+        matchedEnemyIds: ['e_mb'],
+      },
+      {
+        slotIndex: 6,
+        kind: 'item',
+        itemId: 'antique_cuirass',
+        origin: 'flex',
+        tier: 'T1',
+        matchedEnemyIds: ['e_phys'],
+      },
+    ]);
+
+    // Prior Step-3 flex pick wind_of_nature (active) prunes winter_crown (active) in iteration 2.
+    const flexPruneBundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: {
+        synthetic_mm_trinity: {
+          heroId: 'synthetic_mm_trinity',
+          patchVerified: 'synthetic-0.0.0',
+          coreOverrides: ['corrosion_scythe', 'demon_hunter_sword', 'blade_of_despair'],
+        },
+      },
+      itemAffinity: makeAffinity({
+        // wind_of_nature hits e_phys (h=1 -> 125.0); winter_crown hits e_mb+e_phys (h=2 -> 112.0).
+        wind_of_nature: { mm_trinity: 1.25 },
+        winter_crown: { mm_trinity: 1.0 },
+        rose_gold_meteor: { mm_trinity: 0.9 },
+      }),
+    });
+    const flexPruneResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_trinity',
+        role: 'gold',
+        enemyIds: ['e_mb', 'e_phys'],
+      },
+      flexPruneBundle,
+    );
+    expect(flexPruneResult.guardLogs.filter((log) => log.severity === 'error')).toEqual([]);
+    expect(flexPruneResult.slots.slice(4).map((s) => s.itemId)).toEqual([
+      'wind_of_nature',
+      'rose_gold_meteor',
+    ]);
+  });
+
+  it('breaks ties by score DESC -> h_i DESC -> defaultFlexItems index ASC -> lexical itemId ASC', () => {
+    const heroes = {
+      e_mb_1: makeSyntheticHero('e_mb_1', { threatTags: ['magic_burst'] }),
+      e_mb_2: makeSyntheticHero('e_mb_2', { threatTags: ['magic_burst'] }),
+      e_phys_1: makeSyntheticHero('e_phys_1', { threatTags: ['phys_dive_burst'] }),
+      e_crit_1: makeSyntheticHero('e_crit_1', { threatTags: ['crit_mm'] }),
+    };
+
+    const mmCoreOverride = {
+      synthetic_mm_caster_pen: {
+        heroId: 'synthetic_mm_caster_pen',
+        patchVerified: 'synthetic-0.0.0',
+        coreOverrides: [
+          'blade_of_the_heptaseas',
+          'malefic_roar',
+          'immortality',
+          'blade_of_despair',
+        ],
+      },
+    };
+
+    // h_i DESC: valkyries_shield (h=2, affinity 1.0 -> 112.0) beats
+    // wind_of_nature (h=1, affinity 1.12 -> 112.0), even though wind_of_nature is in defaultFlexItems.
+    const hitCountTieBundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: mmCoreOverride,
+      itemAffinity: makeAffinity({
+        wind_of_nature: { mm_caster_pen: 1.12 },
+        valkyries_shield: { mm_caster_pen: 1.0 },
+      }),
+    });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mm_caster_pen',
+          role: 'gold',
+          enemyIds: ['e_mb_1', 'e_mb_2', 'e_phys_1'],
+        },
+        hitCountTieBundle,
+      ).slots[5].itemId,
+    ).toBe('valkyries_shield');
+
+    // defaultFlexItems index ASC: rose_gold_meteor (idx 2 in mm_caster_pen) beats
+    // antique_cuirass (absent -> Infinity) despite 'antique_cuirass' < 'rose_gold_meteor'.
+    const defaultIndexTieBundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: mmCoreOverride,
+      itemAffinity: makeAffinity({
+        antique_cuirass: { mm_caster_pen: 1.0 },
+        rose_gold_meteor: { mm_caster_pen: 1.0 },
+      }),
+    });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mm_caster_pen',
+          role: 'gold',
+          enemyIds: ['e_mb_1', 'e_phys_1'],
+        },
+        defaultIndexTieBundle,
+      ).slots[5].itemId,
+    ).toBe('rose_gold_meteor');
+
+    // Lexical itemId ASC for two items BOTH absent from defaultFlexItems (Infinity vs Infinity):
+    // Insert 'blade_armor' before 'antique_cuirass' so insertion order disagrees with lexical order.
+    const lexicalTieBundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: mmCoreOverride,
+      itemAffinity: makeAffinity({
+        blade_armor: { mm_caster_pen: 1.0 },
+        antique_cuirass: { mm_caster_pen: 1.0 },
+      }),
+    });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mm_caster_pen',
+          role: 'gold',
+          enemyIds: ['e_crit_1', 'e_phys_1'],
+        },
+        lexicalTieBundle,
+      ).slots[5].itemId,
+    ).toBe('antique_cuirass');
+  });
+
+  it('handles prototype keys safely in bundle.itemAffinity', () => {
+    const proto = {
+      wind_of_nature: { mm_caster_pen: 1.25 },
+    };
+    const itemAffinity = Object.create(proto) as Record<
+      string,
+      Record<string, number>
+    >;
+    Object.defineProperty(itemAffinity, '__proto__', {
+      value: { mm_caster_pen: 1.25 },
+      enumerable: true,
+    });
+    Object.defineProperty(itemAffinity, 'toString', {
+      value: { mm_caster_pen: 1.25 },
+      enumerable: true,
+    });
+    Object.defineProperty(itemAffinity, 'constructor', {
+      value: { mm_caster_pen: 1.25 },
+      enumerable: true,
+    });
+
+    const bundle = createSyntheticMutateBundle({
+      heroes: {
+        e_phys: makeSyntheticHero('e_phys', { threatTags: ['phys_dive_burst'] }),
+      },
+      itemAffinity: itemAffinity as NonNullable<
+        Parameters<typeof createSyntheticMutateBundle>[0]
+      >['itemAffinity'],
+    });
+
+    const result = mutateBuild(
+      { heroId: 'synthetic_mm_caster_pen', role: 'gold', enemyIds: ['e_phys'] },
+      bundle,
+    );
+    expect(
+      result.slots.slice(3).map((s) => (s.kind === 'item' ? s.origin : 'boot')),
+    ).toEqual(['default_flex', 'default_flex', 'default_flex']);
+  });
+});

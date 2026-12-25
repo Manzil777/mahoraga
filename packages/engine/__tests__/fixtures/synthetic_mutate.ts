@@ -5,6 +5,7 @@ import type {
   DataBundle,
   HeroEntry,
   HeroOverride,
+  ItemAffinityMap,
   ItemTagEntry,
   SpellEntry,
 } from '@mahoraga/data/types';
@@ -62,6 +63,7 @@ export interface SyntheticMutateBundleOptions {
   items?: Record<string, ItemTagEntry>;
   spells?: Record<string, SpellEntry>;
   overrides?: Record<string, HeroOverride>;
+  itemAffinity?: ItemAffinityMap;
 }
 
 export function createSyntheticMutateBundle(
@@ -86,5 +88,6 @@ export function createSyntheticMutateBundle(
     overrides: {
       ...(options.overrides ?? {}),
     },
+    itemAffinity: options.itemAffinity ?? {},
   };
 }
