@@ -6,7 +6,8 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
-    "test": "vitest run --maxWorkers=2"
+    "test": "vitest run --maxWorkers=2",
+    "validate:v1.0": "tsx scripts/validate_bundle.ts --phase=v1.0"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
