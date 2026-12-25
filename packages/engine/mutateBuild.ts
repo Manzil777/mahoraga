@@ -14,7 +14,9 @@ import type {
   ItemId,
   ItemSlot,
   ItemTagEntry,
+  LateGameSwap,
   Role,
+  RushTrigger,
   SpellEntry,
   SpellId,
   ThreatTag,
@@ -24,6 +26,7 @@ import type {
 import {
   ARCHETYPES,
   FRONTLINE_ARCHETYPES,
+  RUSH_COMPONENTS_BY_CLASS,
   UNIVERSAL_DEFENSE_FALLBACKS,
 } from './archetypes.ts';
 import { runGuards } from './guards.ts';
@@ -36,6 +39,26 @@ const PHYSICAL_BOOT_TAGS: readonly ThreatTag[] = [
   'phys_dive_burst',
   'atk_spd_onhit',
   'crit_mm',
+];
+
+const LETHAL_RUSH_TAGS: readonly ThreatTag[] = [
+  'magic_burst',
+  'phys_dive_burst',
+  'excess_single_burst',
+  'crit_mm',
+  'atk_spd_onhit',
+  'dash_lock',
+];
+
+const CONDITIONAL_CHANNEL_RUSH_TAGS: readonly ThreatTag[] = [
+  'excess_single_burst',
+  'dash_lock',
+];
+
+const PHYSICAL_DIRECT_RUSH_TAGS: readonly ThreatTag[] = [
+  'phys_dive_burst',
+  'crit_mm',
+  'atk_spd_onhit',
 ];
 
 const RETRIBUTION_IDS: ReadonlySet<string> = new Set<RetributionId>([
@@ -487,6 +510,12 @@ function scoreStep3Candidates(
   return scored;
 }
 
+interface FlexPickResult {
+  flexPicks: PlannedItem[];
+  pickedInTier: Record<ThreatTier, number>;
+  coveredChannels: Set<'physical' | 'magic'>;
+}
+
 function pickFlexItems(
   flexBudget: number,
   hero: HeroEntry,
@@ -499,7 +528,7 @@ function pickFlexItems(
   concealActive: boolean,
   waivedGuards: ReadonlySet<WaivableGuardId>,
   bundle: DataBundle,
-): PlannedItem[] {
+): FlexPickResult {
   const pickedInTier: Record<ThreatTier, number> = {
     T1: 0,
     T2: 0,
@@ -562,7 +591,119 @@ function pickFlexItems(
     }
   }
 
-  return flexPicks;
+  return { flexPicks, pickedInTier, coveredChannels };
+}
+
+function selectLateGameSwap(
+  hero: HeroEntry,
+  archetypeDamageClass: DamageClass,
+  defaultFlexItems: readonly ItemId[],
+  enemyIds: readonly HeroId[],
+  coreIds: readonly ItemId[],
+  finalBootSlot: BootSlot,
+  itemSlots: readonly [ItemSlot, ItemSlot, ItemSlot, ItemSlot, ItemSlot],
+  pickedInTier: Record<ThreatTier, number>,
+  coveredChannels: ReadonlySet<'physical' | 'magic'>,
+  waivedGuards: ReadonlySet<WaivableGuardId>,
+  overrideWaivers: HeroWaiver[] | undefined,
+  overrideBannedItems: ItemId[] | undefined,
+  swapRejectedIds: ReadonlySet<ItemId>,
+  bundle: DataBundle,
+): LateGameSwap | null {
+  const finalUsedIds = new Set<ItemId>([
+    finalBootSlot.itemId,
+    ...itemSlots.map((slot) => slot.itemId),
+  ]);
+  const existingPostBootItems: ItemTagEntry[] = [];
+  for (const slot of itemSlots) {
+    const entry = getOwn(bundle.items, slot.itemId);
+    if (entry) {
+      existingPostBootItems.push(entry);
+    }
+  }
+
+  const scoredPool = scoreStep3Candidates(
+    {
+      hero,
+      enemyIds,
+      archetypeDamageClass,
+      defaultFlexItems,
+      existingItems: existingPostBootItems,
+      concealActive: false,
+      waivedGuards,
+      used: finalUsedIds,
+      rejectedIds: swapRejectedIds,
+      prunedIds: new Set<ItemId>(),
+      pickedInTier,
+      coveredChannels,
+    },
+    bundle,
+  );
+
+  const orderedCandidates: ItemId[] = [];
+  const seenCandidates = new Set<ItemId>();
+  const sources: readonly (readonly ItemId[])[] = [
+    scoredPool.map((candidate) => candidate.itemId),
+    defaultFlexItems,
+    UNIVERSAL_DEFENSE_FALLBACKS,
+  ];
+  for (const source of sources) {
+    for (const candidateId of source) {
+      if (!seenCandidates.has(candidateId)) {
+        seenCandidates.add(candidateId);
+        orderedCandidates.push(candidateId);
+      }
+    }
+  }
+
+  const [item1, item2, item3, item4, item5] = itemSlots;
+  for (const candidateId of orderedCandidates) {
+    if (finalUsedIds.has(candidateId) || swapRejectedIds.has(candidateId)) {
+      continue;
+    }
+    const candidateItem = getOwn(bundle.items, candidateId);
+    if (!candidateItem || candidateItem.flags.includes('is_boots')) {
+      continue;
+    }
+
+    const swapSlots: GuardSlotInput[] = [
+      { itemId: candidateId },
+      { itemId: item1.itemId },
+      { itemId: item2.itemId },
+      { itemId: item3.itemId },
+      { itemId: item4.itemId },
+      { itemId: item5.itemId },
+    ];
+    const swapResult = runGuards(
+      swapSlots,
+      {
+        heroId: hero.id,
+        allowBootlessLateGame: true,
+        waivers: overrideWaivers,
+        bannedItems: overrideBannedItems,
+        coreItemIds: coreIds,
+        rejectedIds: [...swapRejectedIds],
+        fallbackCandidates: [],
+        archetypeId: hero.archetypeId,
+        archetypeDamageClass,
+      },
+      bundle,
+    );
+
+    if (
+      swapResult.converged &&
+      !swapResult.logs.some((log) => log.severity === 'error') &&
+      swapResult.slots[0]?.itemId === candidateId
+    ) {
+      return {
+        replaceSlot: 1,
+        itemId: candidateId,
+        reason: `Replace ${finalBootSlot.itemId} with ${candidateId} in late game.`,
+      };
+    }
+  }
+
+  return null;
 }
 
 function orderWithSurvivalPromotion(
@@ -613,6 +754,244 @@ function orderWithSurvivalPromotion(
   }
 
   return [...coreItems, ...flexPicks];
+}
+
+function hasAnyTag(enemy: HeroEntry, tags: readonly ThreatTag[]): boolean {
+  return tags.some((tag) => enemy.threatTags.includes(tag));
+}
+
+function matchesRushComponentChannel(
+  component: ItemTagEntry,
+  enemy: HeroEntry,
+): boolean {
+  if (component.defenseChannel === 'magic') {
+    return (
+      enemy.threatTags.includes('magic_burst') ||
+      (enemy.damageClass === 'magic' &&
+        hasAnyTag(enemy, CONDITIONAL_CHANNEL_RUSH_TAGS))
+    );
+  }
+  if (component.defenseChannel === 'physical') {
+    return (
+      hasAnyTag(enemy, PHYSICAL_DIRECT_RUSH_TAGS) ||
+      (enemy.damageClass === 'physical' &&
+        hasAnyTag(enemy, CONDITIONAL_CHANNEL_RUSH_TAGS))
+    );
+  }
+  if (component.defenseChannel === 'universal') {
+    return true;
+  }
+  return false;
+}
+
+function selectRushAfterSlot(
+  coreCount: number,
+  laneIsLethal: boolean,
+  hasNonLaneDiver: boolean,
+): 1 | 2 | 3 | null {
+  if (coreCount === 0) {
+    return null;
+  }
+  if (coreCount === 1) {
+    return laneIsLethal ? 1 : null;
+  }
+  if (coreCount === 2) {
+    return laneIsLethal || hasNonLaneDiver ? 2 : null;
+  }
+  if (coreCount === 3) {
+    return laneIsLethal ? 2 : hasNonLaneDiver ? 3 : null;
+  }
+  return null;
+}
+
+interface RushCandidate {
+  trigger: RushTrigger;
+  matchesLaneOpponent: boolean;
+  parentScore: number;
+  cost: number;
+}
+
+function isRushSlotSuppressed(
+  component: ItemTagEntry,
+  itemSlots: readonly ItemSlot[],
+  afterSlot: 1 | 2 | 3,
+  bundle: DataBundle,
+): boolean {
+  for (const slot of itemSlots) {
+    if (slot.slotIndex > afterSlot + 1) {
+      continue;
+    }
+    if (component.buildsInto.includes(slot.itemId)) {
+      return true;
+    }
+    if (slot.tier === 'T1') {
+      const builtItem = getOwn(bundle.items, slot.itemId);
+      if (
+        builtItem &&
+        (builtItem.defenseChannel === component.defenseChannel ||
+          builtItem.defenseChannel === 'universal')
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function findRushBuildPathTarget(
+  component: ItemTagEntry,
+  itemSlots: readonly ItemSlot[],
+  afterSlot: 1 | 2 | 3,
+  flexScoresByItemId: ReadonlyMap<ItemId, number>,
+): { slotIndex: 3 | 4 | 5 | 6; itemId: ItemId; parentScore: number } | null {
+  let best: {
+    slotIndex: 3 | 4 | 5 | 6;
+    itemId: ItemId;
+    parentScore: number;
+  } | null = null;
+
+  for (const slot of itemSlots) {
+    if (slot.slotIndex < afterSlot + 2 || slot.slotIndex === 2) {
+      continue;
+    }
+    if (!component.buildsInto.includes(slot.itemId)) {
+      continue;
+    }
+    const parentScore =
+      slot.origin === 'flex'
+        ? (flexScoresByItemId.get(slot.itemId) ?? 0)
+        : 0;
+    if (
+      best === null ||
+      parentScore > best.parentScore ||
+      (parentScore === best.parentScore && slot.slotIndex < best.slotIndex)
+    ) {
+      best = {
+        slotIndex: slot.slotIndex,
+        itemId: slot.itemId,
+        parentScore,
+      };
+    }
+  }
+
+  return best;
+}
+
+function selectRushTrigger(
+  input: EngineInput,
+  archetypeDamageClass: DamageClass,
+  coreCount: number,
+  enemies: readonly HeroEntry[],
+  itemSlots: readonly ItemSlot[],
+  flexScoresByItemId: ReadonlyMap<ItemId, number>,
+  rejectedIds: ReadonlySet<ItemId>,
+  bundle: DataBundle,
+): RushTrigger | null {
+  const enemyById = new Map<HeroId, HeroEntry>();
+  for (const enemy of enemies) {
+    enemyById.set(enemy.id, enemy);
+  }
+  const laneOpponent =
+    input.laneOpponentId !== undefined && enemyById.has(input.laneOpponentId)
+      ? enemyById.get(input.laneOpponentId)
+      : enemies.find((enemy) => enemy.lanePositions.includes(input.role));
+  const lethalEnemies = enemies.filter((enemy) =>
+    hasAnyTag(enemy, LETHAL_RUSH_TAGS),
+  );
+  const laneIsLethal =
+    laneOpponent !== undefined && hasAnyTag(laneOpponent, LETHAL_RUSH_TAGS);
+  const hasNonLaneDiver = lethalEnemies.some(
+    (enemy) => enemy.id !== laneOpponent?.id,
+  );
+  const afterSlot = selectRushAfterSlot(
+    coreCount,
+    laneIsLethal,
+    hasNonLaneDiver,
+  );
+  if (afterSlot === null) {
+    return null;
+  }
+
+  const eligibleComponents =
+    getOwn(RUSH_COMPONENTS_BY_CLASS, archetypeDamageClass) ?? [];
+  const candidates: RushCandidate[] = [];
+
+  for (const componentId of eligibleComponents) {
+    if (rejectedIds.has(componentId)) {
+      continue;
+    }
+    const component = getOwn(bundle.items, componentId);
+    if (!component || component.tier !== 2) {
+      continue;
+    }
+    const matchedLethal = lethalEnemies.filter((enemy) =>
+      matchesRushComponentChannel(component, enemy),
+    );
+    if (matchedLethal.length === 0) {
+      continue;
+    }
+    if (isRushSlotSuppressed(component, itemSlots, afterSlot, bundle)) {
+      continue;
+    }
+
+    const matchesLaneOpponent =
+      laneOpponent !== undefined &&
+      matchedLethal.some((enemy) => enemy.id === laneOpponent.id);
+    const target = findRushBuildPathTarget(
+      component,
+      itemSlots,
+      afterSlot,
+      flexScoresByItemId,
+    );
+    if (target !== null) {
+      candidates.push({
+        trigger: {
+          kind: 'build_path_rush',
+          afterSlot,
+          componentId,
+          targetSlot: target.slotIndex,
+          targetItemId: target.itemId,
+          reason: `Buy ${componentId} (${component.cost}g) after Slot ${afterSlot} -> finishes into Slot ${target.slotIndex} ${target.itemId}`,
+        },
+        matchesLaneOpponent,
+        parentScore: target.parentScore,
+        cost: component.cost,
+      });
+    } else {
+      candidates.push({
+        trigger: {
+          kind: 'temp_survival_hold',
+          afterSlot,
+          componentId,
+          sellAtSlot: 5,
+          reason: `Temp ${componentId} (${component.cost}g) after Slot ${afterSlot} — hold until Slot 5, then sell`,
+        },
+        matchesLaneOpponent,
+        parentScore: 0,
+        cost: component.cost,
+      });
+    }
+  }
+
+  candidates.sort((a, b) => {
+    const aKindRank = a.trigger.kind === 'build_path_rush' ? 0 : 1;
+    const bKindRank = b.trigger.kind === 'build_path_rush' ? 0 : 1;
+    if (aKindRank !== bKindRank) {
+      return aKindRank - bKindRank;
+    }
+    if (a.matchesLaneOpponent !== b.matchesLaneOpponent) {
+      return a.matchesLaneOpponent ? -1 : 1;
+    }
+    if (b.parentScore !== a.parentScore) {
+      return b.parentScore - a.parentScore;
+    }
+    if (a.cost !== b.cost) {
+      return a.cost - b.cost;
+    }
+    return compareIds(a.trigger.componentId, b.trigger.componentId);
+  });
+
+  return candidates[0]?.trigger ?? null;
 }
 
 export function mutateBuild(
@@ -687,10 +1066,11 @@ export function mutateBuild(
   }
 
   // Step 3: Coverage-aware iterative greedy pick-and-rescore.
-  const flexPicks = pickFlexItems(
+  const enemyIds = enemies.map((enemy) => enemy.id);
+  const { flexPicks, pickedInTier, coveredChannels } = pickFlexItems(
     flexBudget,
     hero,
-    enemies.map((enemy) => enemy.id),
+    enemyIds,
     archetype.damageClass,
     archetype.defaultFlexItems,
     used,
@@ -821,8 +1201,14 @@ export function mutateBuild(
     };
   };
 
-  const slots: [BootSlot, ItemSlot, ItemSlot, ItemSlot, ItemSlot, ItemSlot] = [
-    finalBootSlot,
+  const flexScoresByItemId = new Map<ItemId, number>();
+  for (const pick of flexPicks) {
+    if (pick.score !== undefined) {
+      flexScoresByItemId.set(pick.itemId, pick.score);
+    }
+  }
+
+  const itemSlots: [ItemSlot, ItemSlot, ItemSlot, ItemSlot, ItemSlot] = [
     buildItemSlot(2, slot1, items[0]),
     buildItemSlot(3, slot2, items[1]),
     buildItemSlot(4, slot3, items[2]),
@@ -830,11 +1216,50 @@ export function mutateBuild(
     buildItemSlot(6, slot5, items[4]),
   ];
 
+  const slots: [BootSlot, ItemSlot, ItemSlot, ItemSlot, ItemSlot, ItemSlot] = [
+    finalBootSlot,
+    ...itemSlots,
+  ];
+
+  // Step 6: Early Tier-2 rushTrigger (max 1 primary pill).
+  const rushTrigger = selectRushTrigger(
+    input,
+    archetype.damageClass,
+    coreIds.length,
+    enemies,
+    itemSlots,
+    flexScoresByItemId,
+    rejectedIds,
+    bundle,
+  );
+
+  // Step 7: Guard-validated bootless lateGameSwap.
+  const swapRejectedIds = new Set<ItemId>([
+    ...rejectedIds,
+    ...guardResult.rejectedIds,
+  ]);
+  const lateGameSwap = selectLateGameSwap(
+    hero,
+    archetype.damageClass,
+    archetype.defaultFlexItems,
+    enemyIds,
+    coreIds,
+    finalBootSlot,
+    itemSlots,
+    pickedInTier,
+    coveredChannels,
+    waivedGuards,
+    override?.waivers,
+    override?.bannedItems,
+    swapRejectedIds,
+    bundle,
+  );
+
   return {
     patch: bundle.patch,
     slots,
-    rushTrigger: null,
-    lateGameSwap: null,
+    rushTrigger,
+    lateGameSwap,
     spell,
     spellSwapHint,
     emblem: { ...hero.emblemSetup },

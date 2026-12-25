@@ -3,6 +3,7 @@ import { mutateBuild } from '../mutateBuild.ts';
 import {
   createSyntheticMutateBundle,
   makeSyntheticHero,
+  makeSyntheticItem,
   makeSyntheticSpell,
 } from './fixtures/synthetic_mutate.ts';
 
@@ -21,7 +22,11 @@ describe('mutateBuild (slice 06 baseline)', () => {
 
     expect(result.patch).toBe(bundle.patch);
     expect(result.rushTrigger).toBeNull();
-    expect(result.lateGameSwap).toBeNull();
+    expect(result.lateGameSwap).toEqual({
+      replaceSlot: 1,
+      itemId: 'rose_gold_meteor',
+      reason: 'Replace swift_boots with rose_gold_meteor in late game.',
+    });
     expect(result.spell).toBe(hero.defaultSpell);
     expect(result.spellSwapHint).toBeNull();
     expect(result.emblem).toEqual(hero.emblemSetup);
@@ -1945,5 +1950,1289 @@ describe('mutateBuild (slice 07 greedy flex picking & survival promotion)', () =
     expect(
       result.slots.slice(3).map((s) => (s.kind === 'item' ? s.origin : 'boot')),
     ).toEqual(['default_flex', 'default_flex', 'default_flex']);
+  });
+});
+
+describe('mutateBuild (slice 08 rushTrigger & lateGameSwap)', () => {
+  function makeAffinity(entries: Record<string, Record<string, number>>) {
+    return entries as NonNullable<
+      Parameters<typeof createSyntheticMutateBundle>[0]
+    >['itemAffinity'];
+  }
+
+  it('filters rush components by damageClass, bundle presence, tier === 2, bannedItems, and lethal channel matching', () => {
+    const heroes = {
+      e_magic_lane: makeSyntheticHero('e_magic_lane', {
+        damageClass: 'magic',
+        lanePositions: ['mid'],
+        threatTags: ['magic_burst'],
+      }),
+      e_magic_roam: makeSyntheticHero('e_magic_roam', {
+        damageClass: 'magic',
+        lanePositions: ['roam'],
+        threatTags: ['magic_burst'],
+      }),
+      e_phys_excess_lane: makeSyntheticHero('e_phys_excess_lane', {
+        damageClass: 'physical',
+        lanePositions: ['exp'],
+        threatTags: ['excess_single_burst'],
+      }),
+      e_magic_dash_lane: makeSyntheticHero('e_magic_dash_lane', {
+        damageClass: 'magic',
+        lanePositions: ['gold'],
+        threatTags: ['dash_lock'],
+      }),
+      e_phys_dash_lane: makeSyntheticHero('e_phys_dash_lane', {
+        damageClass: 'physical',
+        lanePositions: ['gold'],
+        threatTags: ['dash_lock'],
+      }),
+      e_non_lethal: makeSyntheticHero('e_non_lethal', {
+        damageClass: 'magic',
+        lanePositions: ['gold'],
+        threatTags: ['high_hp_tank', 'poke_siege'],
+      }),
+    };
+
+    // Physical archetype (mm_caster_pen, C=2) includes magic_blade:
+    // custom cost 400 beats silence_robe (500), and magic_blade matches magic_burst.
+    const physBundle = createSyntheticMutateBundle({
+      heroes,
+      items: {
+        magic_blade: makeSyntheticItem('magic_blade', {
+          tier: 2,
+          cost: 400,
+          damageClass: 'physical',
+          defenseChannel: 'magic',
+          buildsInto: ['rose_gold_meteor'],
+          flags: ['defensive'],
+        }),
+        silence_robe: makeSyntheticItem('silence_robe', {
+          tier: 2,
+          cost: 500,
+          damageClass: 'universal',
+          defenseChannel: 'magic',
+          buildsInto: ['valkyries_shield', 'radiant_armor', 'oracle'],
+          flags: ['defensive'],
+        }),
+      },
+    });
+    const physResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_caster_pen',
+        role: 'gold',
+        enemyIds: ['e_magic_lane'],
+      },
+      physBundle,
+    );
+    expect(physResult.rushTrigger).toMatchObject({
+      kind: 'build_path_rush',
+      afterSlot: 2,
+      componentId: 'magic_blade',
+      targetItemId: 'rose_gold_meteor',
+    });
+
+    // Magic archetype (mage_dps_burn, C=2) NEVER emits magic_blade even when cheaper.
+    const magicResult = mutateBuild(
+      {
+        heroId: 'synthetic_mage_dps_burn',
+        role: 'mid',
+        enemyIds: ['e_magic_lane'],
+      },
+      physBundle,
+    );
+    expect(magicResult.rushTrigger).toMatchObject({
+      kind: 'temp_survival_hold',
+      afterSlot: 2,
+      componentId: 'silence_robe',
+      sellAtSlot: 5,
+    });
+
+    // Universal archetype (tank_jungle, C=1) NEVER emits magic_blade even when cheaper.
+    const universalResult = mutateBuild(
+      {
+        heroId: 'synthetic_tank_jungle',
+        role: 'roam',
+        enemyIds: ['e_magic_roam'],
+      },
+      physBundle,
+    );
+    expect(universalResult.rushTrigger).toMatchObject({
+      kind: 'build_path_rush',
+      afterSlot: 1,
+      componentId: 'silence_robe',
+      targetItemId: 'valkyries_shield',
+    });
+
+    // Banned magic_blade falls back to silence_robe.
+    const bannedBundle = createSyntheticMutateBundle({
+      heroes,
+      items: physBundle.items,
+      overrides: {
+        synthetic_mm_caster_pen: {
+          heroId: 'synthetic_mm_caster_pen',
+          patchVerified: 'synthetic-0.0.0',
+          bannedItems: ['magic_blade'],
+        },
+      },
+    });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mm_caster_pen',
+          role: 'gold',
+          enemyIds: ['e_magic_lane'],
+        },
+        bannedBundle,
+      ).rushTrigger,
+    ).toMatchObject({
+      kind: 'temp_survival_hold',
+      afterSlot: 2,
+      componentId: 'silence_robe',
+    });
+
+    // Missing rush components or non-tier-2 rush components are skipped cleanly.
+    const missingAndTier3Bundle = createSyntheticMutateBundle({
+      heroes,
+      items: {
+        magic_blade: makeSyntheticItem('magic_blade', {
+          tier: 3,
+          cost: 100,
+          damageClass: 'physical',
+          defenseChannel: 'magic',
+          buildsInto: ['rose_gold_meteor'],
+          flags: ['defensive'],
+        }),
+      },
+    });
+    delete missingAndTier3Bundle.items.silence_robe;
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mm_caster_pen',
+          role: 'gold',
+          enemyIds: ['e_magic_lane'],
+        },
+        missingAndTier3Bundle,
+      ).rushTrigger,
+    ).toBeNull();
+
+    // Channel matching: physical excess_single_burst matches physical (dreadnaught_armor), NOT magic.
+    const physExcessResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_caster_pen',
+        role: 'exp',
+        enemyIds: ['e_phys_excess_lane'],
+      },
+      physBundle,
+    );
+    expect(physExcessResult.rushTrigger).toMatchObject({
+      kind: 'temp_survival_hold',
+      afterSlot: 2,
+      componentId: 'dreadnaught_armor',
+    });
+
+    // Channel matching: magic dash_lock matches magic (magic_blade on physical hero).
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mm_caster_pen',
+          role: 'gold',
+          enemyIds: ['e_magic_dash_lane'],
+        },
+        physBundle,
+      ).rushTrigger,
+    ).toMatchObject({
+      componentId: 'magic_blade',
+    });
+
+    // Channel matching: physical dash_lock matches physical (dreadnaught_armor).
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mm_caster_pen',
+          role: 'gold',
+          enemyIds: ['e_phys_dash_lane'],
+        },
+        physBundle,
+      ).rushTrigger,
+    ).toMatchObject({
+      componentId: 'dreadnaught_armor',
+    });
+
+    // Non-lethal tags (high_hp_tank, poke_siege) emit null.
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mm_caster_pen',
+          role: 'gold',
+          enemyIds: ['e_non_lethal'],
+        },
+        physBundle,
+      ).rushTrigger,
+    ).toBeNull();
+  });
+
+  it('computes afterSlot for C in {0, 1, 2, 3, >3} and honors explicit laneOpponentId over inferred lanePositions', () => {
+    const heroes = {
+      e_lane_magic: makeSyntheticHero('e_lane_magic', {
+        damageClass: 'magic',
+        lanePositions: ['mid'],
+        threatTags: ['magic_burst'],
+      }),
+      e_non_lane_diver: makeSyntheticHero('e_non_lane_diver', {
+        damageClass: 'physical',
+        lanePositions: ['jungle'],
+        threatTags: ['phys_dive_burst'],
+      }),
+      e_non_lethal_mid: makeSyntheticHero('e_non_lethal_mid', {
+        damageClass: 'magic',
+        lanePositions: ['mid'],
+        threatTags: ['poke_siege'],
+      }),
+    };
+    const bundle = createSyntheticMutateBundle({ heroes });
+
+    // C=0 (tank_roam): always suppressed.
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_tank_roam',
+          role: 'mid',
+          enemyIds: ['e_lane_magic'],
+        },
+        bundle,
+      ).rushTrigger,
+    ).toBeNull();
+
+    // C=1 (support_enchanter): lethal lane -> afterSlot 1; non-lane diver only -> null.
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_support_enchanter',
+          role: 'mid',
+          enemyIds: ['e_lane_magic'],
+        },
+        bundle,
+      ).rushTrigger,
+    ).toMatchObject({ afterSlot: 1, componentId: 'silence_robe' });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_support_enchanter',
+          role: 'mid',
+          enemyIds: ['e_non_lane_diver'],
+        },
+        bundle,
+      ).rushTrigger,
+    ).toBeNull();
+
+    // C=2 (mage_dps_burn): lethal lane -> 2; non-lane diver only -> 2; no lethal -> null.
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mage_dps_burn',
+          role: 'mid',
+          enemyIds: ['e_lane_magic'],
+        },
+        bundle,
+      ).rushTrigger,
+    ).toMatchObject({ afterSlot: 2, componentId: 'silence_robe' });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mage_dps_burn',
+          role: 'mid',
+          enemyIds: ['e_non_lane_diver'],
+        },
+        bundle,
+      ).rushTrigger,
+    ).toMatchObject({ afterSlot: 2, componentId: 'dreadnaught_armor' });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mage_dps_burn',
+          role: 'mid',
+          enemyIds: ['e_non_lethal_mid'],
+        },
+        bundle,
+      ).rushTrigger,
+    ).toBeNull();
+
+    // C=3 (mage_burst): lethal lane -> 2; non-lane diver only -> 3; no lethal -> null.
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mage_burst',
+          role: 'mid',
+          enemyIds: ['e_lane_magic', 'e_non_lane_diver'],
+        },
+        bundle,
+      ).rushTrigger,
+    ).toMatchObject({ afterSlot: 2, componentId: 'silence_robe' });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mage_burst',
+          role: 'mid',
+          enemyIds: ['e_non_lane_diver', 'e_non_lethal_mid'],
+        },
+        bundle,
+      ).rushTrigger,
+    ).toMatchObject({ afterSlot: 3, componentId: 'dreadnaught_armor' });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mage_burst',
+          role: 'mid',
+          enemyIds: ['e_non_lethal_mid'],
+        },
+        bundle,
+      ).rushTrigger,
+    ).toBeNull();
+
+    // Explicit laneOpponentId overrides inferred lanePositions:
+    // Mark e_non_lethal_mid as explicit laneOpponentId while e_lane_magic is also in mid.
+    // Now laneIsLethal is false, e_lane_magic becomes non-lane diver -> afterSlot 3 on C=3!
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mage_burst',
+          role: 'mid',
+          laneOpponentId: 'e_non_lethal_mid',
+          enemyIds: ['e_lane_magic', 'e_non_lethal_mid'],
+        },
+        bundle,
+      ).rushTrigger,
+    ).toMatchObject({ afterSlot: 3, componentId: 'silence_robe' });
+
+    // Unknown/prototype laneOpponentId falls back to inferred lanePositions.
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mage_burst',
+          role: 'mid',
+          laneOpponentId: '__proto__',
+          enemyIds: ['e_lane_magic'],
+        },
+        bundle,
+      ).rushTrigger,
+    ).toMatchObject({ afterSlot: 2, componentId: 'silence_robe' });
+
+    // C > 3 (coreOverrides with 4 items) -> null.
+    const c4Bundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: {
+        synthetic_mage_burst: {
+          heroId: 'synthetic_mage_burst',
+          patchVerified: 'synthetic-0.0.0',
+          coreOverrides: [
+            'genius_wand',
+            'lightning_truncheon',
+            'holy_crystal',
+            'blood_wings',
+          ],
+        },
+      },
+      itemAffinity: makeAffinity({}),
+    });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mage_burst',
+          role: 'mid',
+          enemyIds: ['e_lane_magic'],
+        },
+        c4Bundle,
+      ).rushTrigger,
+    ).toBeNull();
+  });
+
+  it('suppresses rush for buildsInto, same-channel T1, or universal T1 at slot <= afterSlot + 1 and uses dynamic cost without extra fields', () => {
+    const heroes = {
+      e_lane_magic: makeSyntheticHero('e_lane_magic', {
+        damageClass: 'magic',
+        lanePositions: ['gold'],
+        threatTags: ['magic_burst'],
+      }),
+      e_lane_phys: makeSyntheticHero('e_lane_phys', {
+        damageClass: 'physical',
+        lanePositions: ['mid'],
+        threatTags: ['phys_dive_burst'],
+      }),
+      e_diver_magic: makeSyntheticHero('e_diver_magic', {
+        damageClass: 'magic',
+        lanePositions: ['jungle'],
+        threatTags: ['magic_burst'],
+      }),
+    };
+
+    // Custom non-default costs prove zero hardcoded prices (never 530g / 630g / 500g).
+    const customItems = {
+      magic_blade: makeSyntheticItem('magic_blade', {
+        tier: 2,
+        cost: 777,
+        damageClass: 'physical',
+        defenseChannel: 'magic',
+        buildsInto: ['rose_gold_meteor'],
+        flags: ['defensive'],
+      }),
+      silence_robe: makeSyntheticItem('silence_robe', {
+        tier: 2,
+        cost: 888,
+        damageClass: 'universal',
+        defenseChannel: 'magic',
+        buildsInto: ['valkyries_shield', 'radiant_armor', 'oracle'],
+        flags: ['defensive'],
+      }),
+      dreadnaught_armor: makeSyntheticItem('dreadnaught_armor', {
+        tier: 2,
+        cost: 642,
+        damageClass: 'universal',
+        defenseChannel: 'physical',
+        buildsInto: ['antique_cuirass'],
+        flags: ['defensive'],
+      }),
+      steel_legplates: makeSyntheticItem('steel_legplates', {
+        tier: 2,
+        cost: 913,
+        damageClass: 'universal',
+        defenseChannel: 'physical',
+        buildsInto: ['dominance_ice', 'blade_armor'],
+        flags: ['defensive'],
+      }),
+    };
+
+    // buildsInto at slot <= afterSlot + 1 suppresses magic_blade, while non-T1 core
+    // rose_gold_meteor (universal channel, tier undefined) does NOT suppress silence_robe.
+    const coreBuildsIntoBundle = createSyntheticMutateBundle({
+      heroes,
+      items: customItems,
+      overrides: {
+        synthetic_mm_caster_pen: {
+          heroId: 'synthetic_mm_caster_pen',
+          patchVerified: 'synthetic-0.0.0',
+          forcedBoots: 'tough_boots',
+          coreOverrides: ['malefic_roar', 'rose_gold_meteor'],
+        },
+      },
+    });
+    const coreSuppressed = mutateBuild(
+      {
+        heroId: 'synthetic_mm_caster_pen',
+        role: 'gold',
+        enemyIds: ['e_lane_magic'],
+      },
+      coreBuildsIntoBundle,
+    );
+    expect(coreSuppressed.slots[0].itemId).toBe('tough_boots');
+    expect(coreSuppressed.rushTrigger).toEqual({
+      kind: 'temp_survival_hold',
+      afterSlot: 2,
+      componentId: 'silence_robe',
+      sellAtSlot: 5,
+      reason: 'Temp silence_robe (888g) after Slot 2 — hold until Slot 5, then sell',
+    });
+    expect('targetSlot' in coreSuppressed.rushTrigger!).toBe(false);
+    expect('targetItemId' in coreSuppressed.rushTrigger!).toBe(false);
+
+    // tough_boots (magic) alone does NOT suppress magic rush; build_path_rush omits sellAtSlot.
+    const buildPathBundle = createSyntheticMutateBundle({
+      heroes,
+      items: customItems,
+      overrides: {
+        synthetic_mm_caster_pen: {
+          heroId: 'synthetic_mm_caster_pen',
+          patchVerified: 'synthetic-0.0.0',
+          forcedBoots: 'tough_boots',
+        },
+      },
+    });
+    const buildPathResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_caster_pen',
+        role: 'gold',
+        enemyIds: ['e_lane_magic'],
+      },
+      buildPathBundle,
+    );
+    expect(buildPathResult.rushTrigger).toEqual({
+      kind: 'build_path_rush',
+      afterSlot: 2,
+      componentId: 'magic_blade',
+      targetSlot: 6,
+      targetItemId: 'rose_gold_meteor',
+      reason: 'Buy magic_blade (777g) after Slot 2 -> finishes into Slot 6 rose_gold_meteor',
+    });
+    expect('sellAtSlot' in buildPathResult.rushTrigger!).toBe(false);
+
+    // Same-channel T1 flex item promoted to Slot 4 suppresses rush when afterSlot === 3 (4 <= 3 + 1).
+    const t1SameChannelBundle = createSyntheticMutateBundle({
+      heroes,
+      items: customItems,
+      itemAffinity: makeAffinity({
+        valkyries_shield: { mage_burst: 1.2 },
+      }),
+    });
+    const t1SameChannelResult = mutateBuild(
+      {
+        heroId: 'synthetic_mage_burst',
+        role: 'mid',
+        enemyIds: ['e_diver_magic'],
+      },
+      t1SameChannelBundle,
+    );
+    expect(t1SameChannelResult.slots[3]).toMatchObject({
+      slotIndex: 4,
+      itemId: 'valkyries_shield',
+      origin: 'flex',
+      tier: 'T1',
+    });
+    expect(t1SameChannelResult.rushTrigger).toBeNull();
+
+    // Universal T1 flex item (winter_crown) promoted to Slot 4 suppresses physical rush
+    // when afterSlot === 3 (4 <= 3 + 1).
+    const t1UniversalBundle = createSyntheticMutateBundle({
+      heroes,
+      items: customItems,
+      itemAffinity: makeAffinity({
+        winter_crown: { mage_burst: 1.2 },
+      }),
+    });
+    const t1UniversalResult = mutateBuild(
+      {
+        heroId: 'synthetic_mage_burst',
+        role: 'gold',
+        enemyIds: ['e_lane_phys'],
+      },
+      t1UniversalBundle,
+    );
+    expect(t1UniversalResult.slots[3]).toMatchObject({
+      slotIndex: 4,
+      itemId: 'winter_crown',
+      origin: 'flex',
+      tier: 'T1',
+    });
+    expect(t1UniversalResult.rushTrigger).toBeNull();
+
+    // Physical buildsInto at Slot 3 (== afterSlot + 1 for C=2) suppresses dreadnaught_armor,
+    // while steel_legplates remains eligible.
+    const slot3SuppressedBundle = createSyntheticMutateBundle({
+      heroes,
+      items: customItems,
+      overrides: {
+        synthetic_mm_caster_pen: {
+          heroId: 'synthetic_mm_caster_pen',
+          patchVerified: 'synthetic-0.0.0',
+          forcedBoots: 'warrior_boots',
+          coreOverrides: ['malefic_roar', 'antique_cuirass'],
+        },
+      },
+    });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mm_caster_pen',
+          role: 'mid',
+          enemyIds: ['e_lane_phys'],
+        },
+        slot3SuppressedBundle,
+      ).rushTrigger,
+    ).toEqual({
+      kind: 'temp_survival_hold',
+      afterSlot: 2,
+      componentId: 'steel_legplates',
+      sellAtSlot: 5,
+      reason: 'Temp steel_legplates (913g) after Slot 2 — hold until Slot 5, then sell',
+    });
+  });
+
+  it('applies full rushTrigger tie-breaker: build_path_rush > temp_survival_hold -> matchesLaneOpponent DESC -> parentScore DESC -> cost ASC -> componentId ASC', () => {
+    const heroes = {
+      e_lane_magic: makeSyntheticHero('e_lane_magic', {
+        damageClass: 'magic',
+        lanePositions: ['gold'],
+        threatTags: ['magic_burst'],
+      }),
+      e_diver_phys: makeSyntheticHero('e_diver_phys', {
+        damageClass: 'physical',
+        lanePositions: ['jungle'],
+        threatTags: ['phys_dive_burst'],
+      }),
+    };
+
+    // 1. build_path_rush beats temp_survival_hold even when temp matches lane opponent & is cheaper.
+    // Non-lane e_diver_phys gives build_path_rush for dreadnaught_armor (antique_cuirass at Slot 4).
+    // Lane e_lane_magic gives temp_survival_hold for magic_blade (cheaper at 100g, no rose_gold_meteor in slots 4..6).
+    const kindWinsBundle = createSyntheticMutateBundle({
+      heroes,
+      items: {
+        magic_blade: makeSyntheticItem('magic_blade', {
+          tier: 2,
+          cost: 100,
+          damageClass: 'physical',
+          defenseChannel: 'magic',
+          buildsInto: ['rose_gold_meteor'],
+          flags: ['defensive'],
+        }),
+        silence_robe: makeSyntheticItem('silence_robe', {
+          tier: 2,
+          cost: 150,
+          damageClass: 'universal',
+          defenseChannel: 'magic',
+          buildsInto: ['oracle'],
+          flags: ['defensive'],
+        }),
+        dreadnaught_armor: makeSyntheticItem('dreadnaught_armor', {
+          tier: 2,
+          cost: 900,
+          damageClass: 'universal',
+          defenseChannel: 'physical',
+          buildsInto: ['antique_cuirass'],
+          flags: ['defensive'],
+        }),
+      },
+      overrides: {
+        synthetic_mm_caster_pen: {
+          heroId: 'synthetic_mm_caster_pen',
+          patchVerified: 'synthetic-0.0.0',
+          bannedItems: ['rose_gold_meteor'],
+        },
+      },
+      itemAffinity: makeAffinity({
+        antique_cuirass: { mm_caster_pen: 1.0 },
+      }),
+    });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mm_caster_pen',
+          role: 'gold',
+          enemyIds: ['e_lane_magic', 'e_diver_phys'],
+        },
+        kindWinsBundle,
+      ).rushTrigger,
+    ).toMatchObject({
+      kind: 'build_path_rush',
+      componentId: 'dreadnaught_armor',
+      targetSlot: 4,
+      targetItemId: 'antique_cuirass',
+    });
+
+    // 2. matchesLaneOpponent DESC beats parentScore DESC & cost ASC.
+    // Lane e_lane_magic -> magic_blade (parentScore lower, cost higher 900g).
+    // Non-lane e_diver_phys -> dreadnaught_armor (parentScore higher, cost lower 100g).
+    const laneWinsBundle = createSyntheticMutateBundle({
+      heroes,
+      items: {
+        magic_blade: makeSyntheticItem('magic_blade', {
+          tier: 2,
+          cost: 900,
+          damageClass: 'physical',
+          defenseChannel: 'magic',
+          buildsInto: ['rose_gold_meteor'],
+          flags: ['defensive'],
+        }),
+        dreadnaught_armor: makeSyntheticItem('dreadnaught_armor', {
+          tier: 2,
+          cost: 100,
+          damageClass: 'universal',
+          defenseChannel: 'physical',
+          buildsInto: ['antique_cuirass'],
+          flags: ['defensive'],
+        }),
+      },
+      itemAffinity: makeAffinity({
+        antique_cuirass: { mm_caster_pen: 1.2 }, // T1 score 120 (slot 4)
+        rose_gold_meteor: { mm_caster_pen: 0.8 }, // T1 score 80 (slot 5)
+      }),
+    });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mm_caster_pen',
+          role: 'gold',
+          enemyIds: ['e_lane_magic', 'e_diver_phys'],
+        },
+        laneWinsBundle,
+      ).rushTrigger,
+    ).toMatchObject({
+      kind: 'build_path_rush',
+      componentId: 'magic_blade',
+      targetItemId: 'rose_gold_meteor',
+    });
+
+    // 3. parentScore DESC beats cost ASC & lexical componentId ASC.
+    // Both match lane e_lane_magic: silence_robe -> valkyries_shield (score 120, cost 900g)
+    // beats magic_blade -> rose_gold_meteor (score 80, cost 100g, lexically smaller).
+    const scoreWinsBundle = createSyntheticMutateBundle({
+      heroes,
+      items: {
+        magic_blade: makeSyntheticItem('magic_blade', {
+          tier: 2,
+          cost: 100,
+          damageClass: 'physical',
+          defenseChannel: 'magic',
+          buildsInto: ['rose_gold_meteor'],
+          flags: ['defensive'],
+        }),
+        silence_robe: makeSyntheticItem('silence_robe', {
+          tier: 2,
+          cost: 900,
+          damageClass: 'universal',
+          defenseChannel: 'magic',
+          buildsInto: ['valkyries_shield'],
+          flags: ['defensive'],
+        }),
+      },
+      itemAffinity: makeAffinity({
+        valkyries_shield: { mm_caster_pen: 1.2 },
+        rose_gold_meteor: { mm_caster_pen: 0.8 },
+      }),
+    });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mm_caster_pen',
+          role: 'gold',
+          enemyIds: ['e_lane_magic'],
+        },
+        scoreWinsBundle,
+      ).rushTrigger,
+    ).toMatchObject({
+      kind: 'build_path_rush',
+      componentId: 'silence_robe',
+      targetItemId: 'valkyries_shield',
+    });
+
+    // 4. cost ASC beats lexical componentId ASC (silence_robe 300g < magic_blade 400g).
+    const costWinsBundle = createSyntheticMutateBundle({
+      heroes,
+      items: {
+        magic_blade: makeSyntheticItem('magic_blade', {
+          tier: 2,
+          cost: 400,
+          damageClass: 'physical',
+          defenseChannel: 'magic',
+          buildsInto: ['oracle'],
+          flags: ['defensive'],
+        }),
+        silence_robe: makeSyntheticItem('silence_robe', {
+          tier: 2,
+          cost: 300,
+          damageClass: 'universal',
+          defenseChannel: 'magic',
+          buildsInto: ['valkyries_shield'],
+          flags: ['defensive'],
+        }),
+      },
+      overrides: {
+        synthetic_mm_caster_pen: {
+          heroId: 'synthetic_mm_caster_pen',
+          patchVerified: 'synthetic-0.0.0',
+          bannedItems: ['rose_gold_meteor'],
+        },
+      },
+    });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mm_caster_pen',
+          role: 'gold',
+          enemyIds: ['e_lane_magic'],
+        },
+        costWinsBundle,
+      ).rushTrigger,
+    ).toMatchObject({
+      kind: 'temp_survival_hold',
+      componentId: 'silence_robe',
+    });
+
+    // 5. lexical componentId ASC breaks equal-cost ties ('magic_blade' < 'silence_robe').
+    const lexicalWinsBundle = createSyntheticMutateBundle({
+      heroes,
+      items: {
+        magic_blade: makeSyntheticItem('magic_blade', {
+          tier: 2,
+          cost: 500,
+          damageClass: 'physical',
+          defenseChannel: 'magic',
+          buildsInto: ['oracle'],
+          flags: ['defensive'],
+        }),
+        silence_robe: makeSyntheticItem('silence_robe', {
+          tier: 2,
+          cost: 500,
+          damageClass: 'universal',
+          defenseChannel: 'magic',
+          buildsInto: ['valkyries_shield'],
+          flags: ['defensive'],
+        }),
+      },
+      overrides: {
+        synthetic_mm_caster_pen: {
+          heroId: 'synthetic_mm_caster_pen',
+          patchVerified: 'synthetic-0.0.0',
+          bannedItems: ['rose_gold_meteor'],
+        },
+      },
+    });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mm_caster_pen',
+          role: 'gold',
+          enemyIds: ['e_lane_magic'],
+        },
+        lexicalWinsBundle,
+      ).rushTrigger,
+    ).toMatchObject({
+      kind: 'temp_survival_hold',
+      componentId: 'magic_blade',
+    });
+
+    // Within a single component with two built targets at slot >= afterSlot + 2:
+    // (a) pick highest parentScore even if it sits in a later slot (Slot 5 flex oracle vs Slot 4 core valkyries_shield);
+    // (b) tie-break equal parentScore (all 0) by earliest slotIndex (Slot 4 valkyries_shield vs Slot 5 radiant_armor).
+    const multiTargetScoreBundle = createSyntheticMutateBundle({
+      heroes,
+      items: {
+        silence_robe: makeSyntheticItem('silence_robe', {
+          tier: 2,
+          cost: 500,
+          damageClass: 'universal',
+          defenseChannel: 'magic',
+          buildsInto: ['valkyries_shield', 'radiant_armor', 'oracle'],
+          flags: ['defensive'],
+        }),
+      },
+      overrides: {
+        synthetic_mm_trinity: {
+          heroId: 'synthetic_mm_trinity',
+          patchVerified: 'synthetic-0.0.0',
+          coreOverrides: [
+            'corrosion_scythe',
+            'demon_hunter_sword',
+            'valkyries_shield',
+          ],
+        },
+      },
+      itemAffinity: makeAffinity({
+        oracle: { mm_trinity: 1.0 },
+      }),
+    });
+    const multiTargetScoreResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_trinity',
+        role: 'gold',
+        enemyIds: ['e_lane_magic'],
+      },
+      multiTargetScoreBundle,
+    );
+    expect(multiTargetScoreResult.slots.slice(3, 5).map((s) => s.itemId)).toEqual([
+      'valkyries_shield',
+      'oracle',
+    ]);
+    expect(multiTargetScoreResult.rushTrigger).toMatchObject({
+      kind: 'build_path_rush',
+      afterSlot: 2,
+      componentId: 'silence_robe',
+      targetSlot: 5,
+      targetItemId: 'oracle',
+    });
+
+    const multiTargetEarliestBundle = createSyntheticMutateBundle({
+      heroes,
+      items: {
+        silence_robe: makeSyntheticItem('silence_robe', {
+          tier: 2,
+          cost: 500,
+          damageClass: 'universal',
+          defenseChannel: 'magic',
+          buildsInto: ['valkyries_shield', 'radiant_armor', 'oracle'],
+          flags: ['defensive'],
+        }),
+      },
+      overrides: {
+        synthetic_mm_trinity: {
+          heroId: 'synthetic_mm_trinity',
+          patchVerified: 'synthetic-0.0.0',
+          coreOverrides: [
+            'corrosion_scythe',
+            'demon_hunter_sword',
+            'valkyries_shield',
+          ],
+          bannedItems: [
+            'malefic_gun',
+            'wind_of_nature',
+            'rose_gold_meteor',
+            'sea_halberd',
+            'immortality',
+            'guardian_helmet',
+            'antique_cuirass',
+          ],
+        },
+      },
+    });
+    const multiTargetEarliestResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_trinity',
+        role: 'gold',
+        enemyIds: ['e_lane_magic'],
+      },
+      multiTargetEarliestBundle,
+    );
+    expect(multiTargetEarliestResult.slots.slice(3).map((s) => s.itemId)).toEqual([
+      'valkyries_shield',
+      'radiant_armor',
+      'oracle',
+    ]);
+    expect(multiTargetEarliestResult.rushTrigger).toMatchObject({
+      kind: 'build_path_rush',
+      afterSlot: 2,
+      componentId: 'silence_robe',
+      targetSlot: 4,
+      targetItemId: 'valkyries_shield',
+    });
+  });
+
+  it('selects lateGameSwap deterministically across scored pool -> defaultFlexItems -> UNIVERSAL_DEFENSE_FALLBACKS and drops boot/conceal without leaking guard logs', () => {
+    const heroes = {
+      e_mb: makeSyntheticHero('e_mb', { threatTags: ['magic_burst'] }),
+      e_phys: makeSyntheticHero('e_phys', { threatTags: ['phys_dive_burst'] }),
+      e_heal: makeSyntheticHero('e_heal', { threatTags: ['heavy_heal_shield'] }),
+      e_armor: makeSyntheticHero('e_armor', { threatTags: ['high_armor_stack'] }),
+    };
+
+    // 1. Roam conceal setter (tank_roam): winter_crown is blocked by conceal during Step 3,
+    // yet in Step 7 (boot & conceal dropped) winter_crown is scored highest and ACCEPTED!
+    const concealSwapBundle = createSyntheticMutateBundle({
+      heroes,
+      itemAffinity: makeAffinity({
+        winter_crown: { tank_roam: 1.25 },
+        valkyries_shield: { tank_roam: 1.0 },
+      }),
+    });
+    const concealSwapResult = mutateBuild(
+      { heroId: 'synthetic_tank_roam', role: 'roam', enemyIds: ['e_mb'] },
+      concealSwapBundle,
+    );
+    expect(concealSwapResult.slots[0].modifier).toEqual({
+      kind: 'roam_blessing',
+      id: 'conceal',
+    });
+    expect(concealSwapResult.slots.slice(1).map((s) => s.itemId)).not.toContain(
+      'winter_crown',
+    );
+    expect(concealSwapResult.lateGameSwap).toEqual({
+      replaceSlot: 1,
+      itemId: 'winter_crown',
+      reason: 'Replace tough_boots with winter_crown in late game.',
+    });
+    expect(
+      concealSwapResult.guardLogs.filter((log) => log.severity === 'error'),
+    ).toEqual([]);
+
+    // 2. Priority order: unbuilt Step 3 scored candidate beats defaultFlexItems and UNIVERSAL_DEFENSE_FALLBACKS.
+    // mm_trinity with 0 enemies falls back to defaultFlexItems (malefic_gun, wind_of_nature built -> rose_gold_meteor).
+    const defaultFlexBundle = createSyntheticMutateBundle({ heroes });
+    const defaultFlexResult = mutateBuild(
+      { heroId: 'synthetic_mm_trinity', role: 'gold', enemyIds: [] },
+      defaultFlexBundle,
+    );
+    expect(defaultFlexResult.lateGameSwap).toEqual({
+      replaceSlot: 1,
+      itemId: 'rose_gold_meteor',
+      reason: 'Replace swift_boots with rose_gold_meteor in late game.',
+    });
+
+    // When all defaultFlexItems are built or banned, falls back to UNIVERSAL_DEFENSE_FALLBACKS (immortality).
+    const universalFallbackBundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: {
+        synthetic_mm_trinity: {
+          heroId: 'synthetic_mm_trinity',
+          patchVerified: 'synthetic-0.0.0',
+          bannedItems: ['rose_gold_meteor', 'sea_halberd'],
+        },
+      },
+    });
+    expect(
+      mutateBuild(
+        { heroId: 'synthetic_mm_trinity', role: 'gold', enemyIds: [] },
+        universalFallbackBundle,
+      ).lateGameSwap,
+    ).toEqual({
+      replaceSlot: 1,
+      itemId: 'immortality',
+      reason: 'Replace swift_boots with immortality in late game.',
+    });
+
+    // With scored candidate: blade_armor (T1, not in defaultFlexItems) outscores defaultFlexItems in Step 7.
+    const scoredSwapBundle = createSyntheticMutateBundle({
+      heroes: {
+        ...heroes,
+        e_crit: makeSyntheticHero('e_crit', { threatTags: ['crit_mm'] }),
+      },
+      itemAffinity: makeAffinity({
+        blade_armor: { mm_trinity: 1.0 },
+      }),
+      overrides: {
+        synthetic_mm_trinity: {
+          heroId: 'synthetic_mm_trinity',
+          patchVerified: 'synthetic-0.0.0',
+          coreOverrides: [
+            'corrosion_scythe',
+            'demon_hunter_sword',
+            'golden_staff',
+            'malefic_gun',
+          ],
+        },
+      },
+    });
+    const scoredSwapResult = mutateBuild(
+      { heroId: 'synthetic_mm_trinity', role: 'gold', enemyIds: ['e_crit'] },
+      scoredSwapBundle,
+    );
+    expect(scoredSwapResult.slots[5].itemId).toBe('blade_armor');
+    // Put another higher-scoring candidate (e.g. antique_cuirass) behind blade_armor in Step 3.
+    const scoredSecondBundle = createSyntheticMutateBundle({
+      heroes: {
+        ...heroes,
+        e_crit: makeSyntheticHero('e_crit', { threatTags: ['crit_mm'] }),
+      },
+      itemAffinity: makeAffinity({
+        blade_armor: { mm_trinity: 1.2 },
+        antique_cuirass: { mm_trinity: 1.0 },
+      }),
+      overrides: {
+        synthetic_mm_trinity: {
+          heroId: 'synthetic_mm_trinity',
+          patchVerified: 'synthetic-0.0.0',
+          coreOverrides: [
+            'corrosion_scythe',
+            'demon_hunter_sword',
+            'golden_staff',
+            'malefic_gun',
+          ],
+        },
+      },
+    });
+    expect(
+      mutateBuild(
+        {
+          heroId: 'synthetic_mm_trinity',
+          role: 'gold',
+          enemyIds: ['e_crit', 'e_phys'],
+        },
+        scoredSecondBundle,
+      ).lateGameSwap,
+    ).toEqual({
+      replaceSlot: 1,
+      itemId: 'antique_cuirass',
+      reason: 'Replace swift_boots with antique_cuirass in late game.',
+    });
+
+    // 3. Skips colliding items (lifebane, active, duplicate uniquePassiveId, dead_value,
+    // pure offensive on universal), is_boots, bannedItems, and guard-evicted items
+    // WITHOUT leaking speculative swap errors into BuildOutput.guardLogs.
+    const skipCollisionsBundle = createSyntheticMutateBundle({
+      heroes: {
+        ...heroes,
+        e_excess: makeSyntheticHero('e_excess', {
+          threatTags: ['excess_single_burst'],
+        }),
+      },
+      items: {
+        // Mark blade_of_despair as is_boots so Step 7 skips it.
+        blade_of_despair: makeSyntheticItem('blade_of_despair', {
+          damageClass: 'physical',
+          flags: ['is_boots'],
+        }),
+      },
+      overrides: {
+        synthetic_mm_caster_pen: {
+          heroId: 'synthetic_mm_caster_pen',
+          patchVerified: 'synthetic-0.0.0',
+          // Build has malefic_roar (uniquePassive), sea_halberd (lifebane),
+          // winter_crown (active), golden_staff (gs), rose_gold_meteor.
+          coreOverrides: [
+            'malefic_roar',
+            'sea_halberd',
+            'winter_crown',
+            'golden_staff',
+            'rose_gold_meteor',
+          ],
+          bannedItems: ['immortality'],
+        },
+      },
+      itemAffinity: makeAffinity({
+        blade_of_despair: { mm_caster_pen: 1.25 }, // is_boots -> skip
+        malefic_gun: { mm_caster_pen: 1.25 }, // duplicate uniquePassiveId -> skip
+        dominance_ice: { mm_caster_pen: 1.25 }, // duplicate lifebane -> skip
+        wind_of_nature: { mm_caster_pen: 1.25 }, // duplicate active -> skip
+        berserkers_fury: { mm_caster_pen: 1.25 }, // dead_value with golden_staff -> skip
+        immortality: { mm_caster_pen: 1.25 }, // banned -> skip
+        guardian_helmet: { mm_caster_pen: 0.8 }, // legal!
+      }),
+    });
+    const skipResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_caster_pen',
+        role: 'gold',
+        enemyIds: ['e_mb', 'e_phys', 'e_heal', 'e_armor', 'e_excess'],
+      },
+      skipCollisionsBundle,
+    );
+    expect(skipResult.guardLogs).toEqual([]);
+    expect(skipResult.lateGameSwap).toEqual({
+      replaceSlot: 1,
+      itemId: 'guardian_helmet',
+      reason: 'Replace tough_boots with guardian_helmet in late game.',
+    });
+
+    // Guard-evicted item (dominance_ice evicted from coreOverrides) is skipped by Step 7.
+    const evictedSkipBundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: {
+        synthetic_mm_trinity: {
+          heroId: 'synthetic_mm_trinity',
+          patchVerified: 'synthetic-0.0.0',
+          coreOverrides: ['sea_halberd', 'dominance_ice', 'golden_staff'],
+          bannedItems: ['malefic_gun', 'wind_of_nature', 'rose_gold_meteor'],
+        },
+      },
+      itemAffinity: makeAffinity({
+        dominance_ice: { mm_trinity: 1.25 },
+      }),
+    });
+    const evictedSkipResult = mutateBuild(
+      { heroId: 'synthetic_mm_trinity', role: 'gold', enemyIds: ['e_heal'] },
+      evictedSkipBundle,
+    );
+    expect(evictedSkipResult.guardLogs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          guardId: 'SINGLE_LIFEBANE_PER_HERO',
+          itemId: 'dominance_ice',
+        }),
+      ]),
+    );
+    expect(evictedSkipResult.lateGameSwap?.itemId).not.toBe('dominance_ice');
+
+    // Pure offensive item placed in defaultFlexItems? Even better: test when ALL candidates
+    // collide or are banned/missing -> lateGameSwap is null and guardLogs stays clean.
+    const allFailBundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: {
+        synthetic_mm_trinity: {
+          heroId: 'synthetic_mm_trinity',
+          patchVerified: 'synthetic-0.0.0',
+          coreOverrides: [
+            'corrosion_scythe',
+            'demon_hunter_sword',
+            'golden_staff',
+            'sea_halberd',
+            'winter_crown',
+          ],
+          bannedItems: [
+            'malefic_gun',
+            'wind_of_nature',
+            'rose_gold_meteor',
+            'immortality',
+            'guardian_helmet',
+            'valkyries_shield',
+            'antique_cuirass',
+            'radiant_armor',
+            'oracle',
+          ],
+        },
+      },
+      itemAffinity: makeAffinity({
+        dominance_ice: { mm_trinity: 1.25 },
+        wind_of_nature: { mm_trinity: 1.25 },
+        berserkers_fury: { mm_trinity: 1.25 },
+      }),
+    });
+    const allFailResult = mutateBuild(
+      {
+        heroId: 'synthetic_mm_trinity',
+        role: 'gold',
+        enemyIds: ['e_mb', 'e_phys', 'e_heal'],
+      },
+      allFailBundle,
+    );
+    expect(allFailResult.lateGameSwap).toBeNull();
+    expect(allFailResult.guardLogs).toEqual([]);
+
+    // Also verify defaultFlexItems candidate that collides in runGuards (e.g. sea_halberd vs core dominance_ice)
+    // is skipped WITHOUT leaking speculative error into BuildOutput.guardLogs.
+    const defaultFlexCollisionBundle = createSyntheticMutateBundle({
+      heroes,
+      overrides: {
+        synthetic_mm_trinity: {
+          heroId: 'synthetic_mm_trinity',
+          patchVerified: 'synthetic-0.0.0',
+          coreOverrides: [
+            'corrosion_scythe',
+            'demon_hunter_sword',
+            'golden_staff',
+            'malefic_roar',
+            'dominance_ice',
+          ],
+        },
+      },
+    });
+    const dfcResult = mutateBuild(
+      { heroId: 'synthetic_mm_trinity', role: 'gold', enemyIds: [] },
+      defaultFlexCollisionBundle,
+    );
+    // defaultFlexItems order: malefic_gun (collides uniquePassive), wind_of_nature (legal!).
+    expect(dfcResult.lateGameSwap).toEqual({
+      replaceSlot: 1,
+      itemId: 'wind_of_nature',
+      reason: 'Replace swift_boots with wind_of_nature in late game.',
+    });
+    expect(dfcResult.guardLogs).toEqual([]);
+
+    // Universal archetype skips pure offensive item (no defensive/is_boots) in Step 7
+    // without leaking DAMAGE_CLASS_INTEGRITY into BuildOutput.guardLogs.
+    const universalPureOffBundle = createSyntheticMutateBundle({
+      heroes,
+      items: {
+        immortality: makeSyntheticItem('immortality', {
+          damageClass: 'physical',
+          defenseChannel: 'none',
+          flags: [],
+        }),
+      },
+      overrides: {
+        synthetic_tank_roam: {
+          heroId: 'synthetic_tank_roam',
+          patchVerified: 'synthetic-0.0.0',
+          forcedBlessing: 'favor',
+          coreOverrides: [
+            'dominance_ice',
+            'antique_cuirass',
+            'valkyries_shield',
+            'guardian_helmet',
+            'radiant_armor',
+          ],
+        },
+      },
+      itemAffinity: makeAffinity({
+        immortality: { tank_roam: 1.25 },
+      }),
+    });
+    const uResult = mutateBuild(
+      { heroId: 'synthetic_tank_roam', role: 'roam', enemyIds: ['e_mb'] },
+      universalPureOffBundle,
+    );
+    expect(uResult.lateGameSwap).toEqual({
+      replaceSlot: 1,
+      itemId: 'oracle',
+      reason: 'Replace tough_boots with oracle in late game.',
+    });
+    expect(uResult.guardLogs).toEqual([]);
   });
 });

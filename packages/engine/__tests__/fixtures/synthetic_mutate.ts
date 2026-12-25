@@ -14,6 +14,27 @@ import {
   SYNTHETIC_PRD_ITEMS,
 } from './synthetic_archetypes.ts';
 
+export function makeSyntheticItem(
+  id: string,
+  overrides: Partial<ItemTagEntry> = {},
+): ItemTagEntry {
+  const tier = overrides.tier ?? 3;
+  return {
+    id,
+    name: `Synthetic ${id}`,
+    cost: tier === 2 ? 500 : 1000,
+    tier,
+    damageClass: 'universal',
+    defenseChannel: 'none',
+    buildsInto: [],
+    uniquePassiveIds: [],
+    flags: [],
+    goldenStaffInteraction: 'none',
+    verifiedTooltipHash: `synthetic_hash_${id}`,
+    ...overrides,
+  };
+}
+
 export function makeSyntheticSpell(
   id: string,
   overrides: Partial<SpellEntry> = {},
