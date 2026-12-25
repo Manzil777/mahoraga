@@ -1,0 +1,7 @@
+packages:
+  - packages/*
+saveExact: true
+minimumReleaseAge: 20160
+storeDir: .pnpm-store
+allowBuilds:
+  esbuild: false

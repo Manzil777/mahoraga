@@ -1,0 +1,12 @@
+{
+  "name": "@mahoraga/data",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./types": "./types.ts"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  }
+}
