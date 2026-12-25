@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./types": "./types.ts"
+    "./types": "./types.ts",
+    "./schemas": "./schemas.ts"
   },
   "dependencies": {
     "zod": "4.6.7"
