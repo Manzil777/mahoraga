@@ -1,0 +1,10 @@
+.mise-data/
+.pnpm-store/
+.worktrees/
+node_modules/
+dist/
+.venv/
+scripts/.drift_cache/
+*.log
+playwright-report/
+test-results/
