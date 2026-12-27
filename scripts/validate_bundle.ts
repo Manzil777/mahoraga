@@ -29,6 +29,9 @@ interface SafeParseSchema<T> {
 }
 
 export const SVG_MAX_BYTES = 40 * 1024;
+const DEFAULT_DRIFT_CACHE_DIR = resolve(import.meta.dirname, '.drift_cache');
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const KNOWN_RUSH_COMPONENTS = [
   'magic_blade',
   'silence_robe',
@@ -36,18 +39,208 @@ const KNOWN_RUSH_COMPONENTS = [
   'dreadnaught_armor',
 ] as const;
 
+export type DriftIssueKind =
+  | 'tooltip_hash_drift'
+  | 'new_upstream_item'
+  | 'missing_upstream_item'
+  | 'new_upstream_hero'
+  | 'missing_upstream_hero';
+
+export interface DriftIssueEntry {
+  kind: DriftIssueKind;
+  itemId?: string;
+  heroId?: string;
+  oldTooltipHash?: string;
+  newTooltipHash?: string;
+  upstreamUrl: string;
+  filesToReview: string[];
+}
+
 export interface ValidateBundleOptions {
   phase: string;
   svgAssetPath?: string;
   withAssets?: boolean;
   archetypes?: readonly ArchetypeDef[];
   rushComponentIds?: readonly string[];
+  driftCacheDir?: string;
 }
 
 export interface ValidateBundleResult {
   ok: boolean;
   errors: string[];
   notices: string[];
+  driftIssues?: DriftIssueEntry[];
+}
+
+interface ParsedItemsDriftCache {
+  upstreamUrl: string;
+  items: Record<string, { id: string; tooltipHash: string; upstreamUrl: string }>;
+}
+
+interface ParsedHeroesDriftCache {
+  upstreamUrl: string;
+  heroes: Record<string, { id: string; upstreamUrl: string }>;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isSafeId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value === value.trim() && !FORBIDDEN_KEYS.has(value);
+}
+
+function isValidHttpUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isValidIsoTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && !Number.isNaN(Date.parse(value));
+}
+
+function loadDriftCacheJson(driftCacheDir: string, file: string, errors: string[]): unknown {
+  const fullPath = resolve(driftCacheDir, file);
+  if (!existsSync(fullPath)) {
+    errors.push(`${file}: missing required drift cache file at ${fullPath}`);
+    return null;
+  }
+  try {
+    return JSON.parse(readFileSync(fullPath, 'utf8')) as unknown;
+  } catch {
+    errors.push(`${file}: invalid JSON`);
+    return null;
+  }
+}
+
+function parseDriftCacheHeader(
+  file: string,
+  raw: unknown,
+  collectionKey: 'items' | 'heroes',
+  errors: string[],
+): { upstreamUrl: string; collection: Record<string, unknown> } | null {
+  if (!isPlainObject(raw)) {
+    errors.push(`${file}: drift cache root must be a JSON object`);
+    return null;
+  }
+
+  let valid = true;
+  if (raw.schemaVersion !== 1) {
+    errors.push(`${file}: [schemaVersion] expected 1`);
+    valid = false;
+  }
+  if (typeof raw.sourceName !== 'string' || raw.sourceName.trim().length === 0) {
+    errors.push(`${file}: [sourceName] must be a non-empty string`);
+    valid = false;
+  }
+  if (!isValidHttpUrl(raw.upstreamUrl)) {
+    errors.push(`${file}: [upstreamUrl] must be a valid http(s) URL`);
+    valid = false;
+  }
+  if (!isValidIsoTimestamp(raw.syncedAtUtc)) {
+    errors.push(`${file}: [syncedAtUtc] must be a valid ISO timestamp`);
+    valid = false;
+  }
+
+  const collection = Object.hasOwn(raw, collectionKey) ? raw[collectionKey] : undefined;
+  if (!isPlainObject(collection)) {
+    errors.push(`${file}: [${collectionKey}] must be a JSON object`);
+    return null;
+  }
+  if (!valid || !isValidHttpUrl(raw.upstreamUrl)) return null;
+  return { upstreamUrl: raw.upstreamUrl, collection };
+}
+
+function loadItemsDriftCache(driftCacheDir: string, errors: string[]): ParsedItemsDriftCache | null {
+  const file = 'items_raw.json';
+  const raw = loadDriftCacheJson(driftCacheDir, file, errors);
+  if (raw === null) return null;
+
+  const header = parseDriftCacheHeader(file, raw, 'items', errors);
+  if (!header) return null;
+
+  const startErrors = errors.length;
+  const items: Record<string, { id: string; tooltipHash: string; upstreamUrl: string }> = {};
+  for (const key of Object.keys(header.collection)) {
+    if (!isSafeId(key)) {
+      errors.push(`${file}: [items] forbidden or invalid item key`);
+      continue;
+    }
+    const entry = header.collection[key];
+    if (!isPlainObject(entry)) {
+      errors.push(`${file}: [items.${key}] must be a JSON object`);
+      continue;
+    }
+    if (Object.hasOwn(entry, 'rawTooltip')) {
+      errors.push(`${file}: [items.${key}] forbidden field "rawTooltip" is not permitted in drift cache`);
+      continue;
+    }
+    if (entry.id !== key) {
+      errors.push(`${file}: [items.${key}] record key does not match entry id`);
+      continue;
+    }
+    if (typeof entry.tooltipHash !== 'string' || !SHA256_HEX_RE.test(entry.tooltipHash)) {
+      errors.push(`${file}: [items.${key}.tooltipHash] must be a 64-character hex SHA-256 digest`);
+      continue;
+    }
+    if (!isValidHttpUrl(entry.upstreamUrl)) {
+      errors.push(`${file}: [items.${key}.upstreamUrl] must be a valid http(s) URL`);
+      continue;
+    }
+    items[key] = {
+      id: key,
+      tooltipHash: entry.tooltipHash.toLowerCase(),
+      upstreamUrl: entry.upstreamUrl,
+    };
+  }
+
+  return errors.length === startErrors ? { upstreamUrl: header.upstreamUrl, items } : null;
+}
+
+function loadHeroesDriftCache(driftCacheDir: string, errors: string[]): ParsedHeroesDriftCache | null {
+  const file = 'heroes_raw.json';
+  const raw = loadDriftCacheJson(driftCacheDir, file, errors);
+  if (raw === null) return null;
+
+  const header = parseDriftCacheHeader(file, raw, 'heroes', errors);
+  if (!header) return null;
+
+  const startErrors = errors.length;
+  const heroes: Record<string, { id: string; upstreamUrl: string }> = {};
+  for (const key of Object.keys(header.collection)) {
+    if (!isSafeId(key)) {
+      errors.push(`${file}: [heroes] forbidden or invalid hero key`);
+      continue;
+    }
+    const entry = header.collection[key];
+    if (!isPlainObject(entry)) {
+      errors.push(`${file}: [heroes.${key}] must be a JSON object`);
+      continue;
+    }
+    if (Object.hasOwn(entry, 'rawTooltip')) {
+      errors.push(`${file}: [heroes.${key}] forbidden field "rawTooltip" is not permitted in drift cache`);
+      continue;
+    }
+    if (entry.id !== key) {
+      errors.push(`${file}: [heroes.${key}] record key does not match entry id`);
+      continue;
+    }
+    if (!isValidHttpUrl(entry.upstreamUrl)) {
+      errors.push(`${file}: [heroes.${key}.upstreamUrl] must be a valid http(s) URL`);
+      continue;
+    }
+    heroes[key] = {
+      id: key,
+      upstreamUrl: entry.upstreamUrl,
+    };
+  }
+
+  return errors.length === startErrors ? { upstreamUrl: header.upstreamUrl, heroes } : null;
 }
 
 function formatZodIssues(file: string, issues: ReadonlyArray<SafeParseIssue>): string[] {
@@ -55,6 +248,129 @@ function formatZodIssues(file: string, issues: ReadonlyArray<SafeParseIssue>): s
     const path = issue.path.length > 0 ? issue.path.map(String).join('.') : '<root>';
     return `${file}: [${path}] ${issue.message}`;
   });
+}
+
+export function formatDriftIssueMarkdown(issues: readonly DriftIssueEntry[]): string {
+  if (issues.length === 0) return '';
+  const escapeCell = (value: string): string =>
+    value.replace(/[\r\n]+/g, ' ').replaceAll('|', '\\|').replaceAll('`', "'");
+  const lines = [
+    '### Drift Issues Detected',
+    '',
+    '| Kind | ID | Old Hash | New Hash | Upstream URL | Files to Review |',
+    '| --- | --- | --- | --- | --- | --- |',
+  ];
+  for (const issue of issues) {
+    const id = escapeCell(issue.itemId ?? issue.heroId ?? '-');
+    const oldHash = issue.oldTooltipHash ? `\`${escapeCell(issue.oldTooltipHash)}\`` : '-';
+    const newHash = issue.newTooltipHash ? `\`${escapeCell(issue.newTooltipHash)}\`` : '-';
+    const url = escapeCell(issue.upstreamUrl);
+    const files = issue.filesToReview.map((file) => `\`${escapeCell(file)}\``).join(', ');
+    lines.push(`| \`${issue.kind}\` | \`${id}\` | ${oldHash} | ${newHash} | ${url} | ${files} |`);
+  }
+  return lines.join('\n');
+}
+
+function collectDriftIssues(
+  items: Record<string, ItemTagEntry> | null,
+  heroes: Record<string, { id: string }> | null,
+  itemsCache: ParsedItemsDriftCache | null,
+  heroesCache: ParsedHeroesDriftCache | null,
+  errors: string[],
+): DriftIssueEntry[] {
+  const issues: DriftIssueEntry[] = [];
+
+  if (items && itemsCache) {
+    for (const itemId of Object.keys(items)) {
+      if (!Object.hasOwn(items, itemId)) continue;
+      const curated = items[itemId];
+      if (!curated) continue;
+      const oldTooltipHash = curated.verifiedTooltipHash.toLowerCase();
+      if (!Object.hasOwn(itemsCache.items, itemId)) {
+        issues.push({
+          kind: 'missing_upstream_item',
+          itemId,
+          oldTooltipHash,
+          upstreamUrl: itemsCache.upstreamUrl,
+          filesToReview: [
+            'packages/data/items_tags.json',
+            'packages/data/item_affinity.json',
+            'packages/data/overrides.json',
+          ],
+        });
+        errors.push(`drift: missing_upstream_item "${itemId}" (${oldTooltipHash})`);
+        continue;
+      }
+      const cached = itemsCache.items[itemId];
+      if (!cached) continue;
+      const newTooltipHash = cached.tooltipHash.toLowerCase();
+      if (oldTooltipHash !== newTooltipHash) {
+        issues.push({
+          kind: 'tooltip_hash_drift',
+          itemId,
+          oldTooltipHash,
+          newTooltipHash,
+          upstreamUrl: cached.upstreamUrl,
+          filesToReview: ['packages/data/items_tags.json'],
+        });
+        errors.push(`drift: tooltip_hash_drift "${itemId}" (${oldTooltipHash} -> ${newTooltipHash})`);
+      }
+    }
+
+    for (const itemId of Object.keys(itemsCache.items)) {
+      if (!Object.hasOwn(itemsCache.items, itemId)) continue;
+      if (Object.hasOwn(items, itemId)) continue;
+      const cached = itemsCache.items[itemId];
+      if (!cached) continue;
+      const newTooltipHash = cached.tooltipHash.toLowerCase();
+      issues.push({
+        kind: 'new_upstream_item',
+        itemId,
+        newTooltipHash,
+        upstreamUrl: cached.upstreamUrl,
+        filesToReview: ['packages/data/items_tags.json', 'packages/data/item_affinity.json'],
+      });
+      errors.push(`drift: new_upstream_item "${itemId}" (${newTooltipHash})`);
+    }
+  }
+
+  if (heroes && heroesCache) {
+    for (const heroId of Object.keys(heroes)) {
+      if (!Object.hasOwn(heroes, heroId)) continue;
+      if (!Object.hasOwn(heroesCache.heroes, heroId)) {
+        issues.push({
+          kind: 'missing_upstream_hero',
+          heroId,
+          upstreamUrl: heroesCache.upstreamUrl,
+          filesToReview: ['packages/data/heroes.json', 'packages/data/overrides.json'],
+        });
+        errors.push(`drift: missing_upstream_hero "${heroId}"`);
+      }
+    }
+
+    for (const heroId of Object.keys(heroesCache.heroes)) {
+      if (!Object.hasOwn(heroesCache.heroes, heroId)) continue;
+      if (Object.hasOwn(heroes, heroId)) continue;
+      const cached = heroesCache.heroes[heroId];
+      if (!cached) continue;
+      issues.push({
+        kind: 'new_upstream_hero',
+        heroId,
+        upstreamUrl: cached.upstreamUrl,
+        filesToReview: ['packages/data/heroes.json', 'packages/data/overrides.json'],
+      });
+      errors.push(`drift: new_upstream_hero "${heroId}"`);
+    }
+  }
+
+  issues.sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind < b.kind ? -1 : 1;
+    const idA = a.itemId ?? a.heroId ?? '';
+    const idB = b.itemId ?? b.heroId ?? '';
+    return idA < idB ? -1 : idA > idB ? 1 : 0;
+  });
+
+  return issues;
 }
 
 function loadAndParse<T>(
@@ -165,10 +481,10 @@ export function validateBundle(
   const errors: string[] = [];
   const notices: string[] = [];
 
-  if (options.phase !== 'v1.0') {
+  if (options.phase !== 'v1.0' && options.phase !== 'v1.1') {
     return {
       ok: false,
-      errors: [`unsupported phase "${options.phase}" (only --phase=v1.0 is implemented)`],
+      errors: [`unsupported phase "${options.phase}" (supported phases: v1.0, v1.1)`],
       notices,
     };
   }
@@ -182,8 +498,8 @@ export function validateBundle(
   const rules = loadAndParse(dataDir, 'rules.json', RulesBundleSchema, errors);
   const overrides = loadAndParse(dataDir, 'overrides.json', OverridesFileSchema, errors);
 
-  if (patchMeta && patchMeta.phase !== 'v1.0') {
-    notices.push(`patch_meta.json: phase is "${patchMeta.phase}" while validating --phase=v1.0`);
+  if (patchMeta && patchMeta.phase !== options.phase) {
+    notices.push(`patch_meta.json: phase is "${patchMeta.phase}" while validating --phase=${options.phase}`);
   }
 
   if (heroes) checkRecordKeyMatches('heroes.json', heroes, 'id', errors);
@@ -386,12 +702,21 @@ export function validateBundle(
     notices.push(`skipped: ${svgPath} not present (pass --with-assets to require it)`);
   }
 
+  if (options.phase === 'v1.1') {
+    const driftCacheDir = options.driftCacheDir ?? DEFAULT_DRIFT_CACHE_DIR;
+    const itemsCache = loadItemsDriftCache(driftCacheDir, errors);
+    const heroesCache = loadHeroesDriftCache(driftCacheDir, errors);
+    const driftIssues = collectDriftIssues(items, heroes, itemsCache, heroesCache, errors);
+    return { ok: errors.length === 0, errors, notices, driftIssues };
+  }
+
   return { ok: errors.length === 0, errors, notices };
 }
 
 function parseArgs(argv: string[]): (ValidateBundleOptions & { dataDir: string }) | { error: string } {
   let phase = 'v1.0';
   let dataDir = resolve(import.meta.dirname, '../packages/data');
+  let driftCacheDir: string | undefined;
   let withAssets = false;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -414,6 +739,17 @@ function parseArgs(argv: string[]): (ValidateBundleOptions & { dataDir: string }
       if (!next || next.startsWith('--')) return { error: 'flag --data-dir requires a value' };
       dataDir = resolve(next);
       i += 1;
+    } else if (arg.startsWith('--drift-cache-dir=')) {
+      const value = arg.slice('--drift-cache-dir='.length);
+      if (!value) return { error: 'flag --drift-cache-dir requires a value' };
+      driftCacheDir = resolve(value);
+    } else if (arg === '--drift-cache-dir') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) {
+        return { error: 'flag --drift-cache-dir requires a value' };
+      }
+      driftCacheDir = resolve(next);
+      i += 1;
     } else if (arg === '--with-assets') {
       withAssets = true;
     } else {
@@ -421,7 +757,12 @@ function parseArgs(argv: string[]): (ValidateBundleOptions & { dataDir: string }
     }
   }
 
-  return { phase, dataDir, withAssets };
+  return {
+    phase,
+    dataDir,
+    withAssets,
+    ...(driftCacheDir ? { driftCacheDir } : {}),
+  };
 }
 
 const isCliEntry =
@@ -437,6 +778,7 @@ if (isCliEntry) {
   const result = validateBundle(args.dataDir, {
     phase: args.phase,
     withAssets: args.withAssets,
+    ...(args.driftCacheDir ? { driftCacheDir: args.driftCacheDir } : {}),
     archetypes: Object.values(ARCHETYPES),
     rushComponentIds: [
       ...new Set(Object.values(RUSH_COMPONENTS_BY_CLASS).flat()),
@@ -449,6 +791,9 @@ if (isCliEntry) {
   if (!result.ok) {
     for (const error of result.errors) {
       console.error(`ERROR: ${error}`);
+    }
+    if (args.phase === 'v1.1' && result.driftIssues && result.driftIssues.length > 0) {
+      console.error(formatDriftIssueMarkdown(result.driftIssues));
     }
     console.error(`Bundle validation FAILED (${result.errors.length} error(s)).`);
     process.exit(1);
