@@ -918,4 +918,87 @@ describe('generateThreatRules', () => {
     expect(emptyResult.rules.map((r) => r.id)).toEqual(['base_a', 'base_z']);
     expect(baselines.map((r) => r.id)).toEqual(['base_z', 'base_a']);
   });
+
+  it('prefers primary lanePositions[0] enemy over lexically smaller secondary, falling back to includes(role)', () => {
+    const bundle = makeSyntheticBundle({
+      heroes: [
+        makeSyntheticHero({
+          id: 'syn_self_mm',
+          archetypeId: 'mm_trinity',
+          roles: ['gold'],
+          lanePositions: ['gold'],
+        }),
+        makeSyntheticHero({
+          id: 'syn_a_secondary',
+          archetypeId: 'fighter_sustain',
+          roles: ['exp', 'gold'],
+          lanePositions: ['exp', 'gold'],
+          threatTags: ['heavy_cc'],
+        }),
+        makeSyntheticHero({
+          id: 'syn_z_primary',
+          archetypeId: 'mm_crit',
+          roles: ['gold', 'exp'],
+          lanePositions: ['gold', 'exp'],
+          threatTags: ['crit_mm'],
+        }),
+      ],
+      rules: [
+        makeSyntheticRule({
+          id: 'r_lane_any',
+          topicKey: 'topic_lane_any',
+          precedence: 'lane_opponent',
+          priority: 40,
+        }),
+      ],
+    });
+    const build = makeSyntheticBuild([
+      'syn_boots',
+      'syn_core_a',
+      'syn_core_b',
+      'syn_flex_a',
+      'syn_flex_b',
+      'syn_winter_crown',
+    ]);
+
+    // (i) Primary lanePositions[0] === 'gold' beats lexically smaller secondary.
+    const primaryWins = generateThreatRules(
+      makeSyntheticInput({
+        role: 'gold',
+        enemyIds: ['syn_z_primary', 'syn_a_secondary'],
+      }),
+      build,
+      bundle,
+    );
+    expect(primaryWins.rules.map((r) => [r.id, r.matchedEnemyIds])).toEqual([
+      ['r_lane_any', ['syn_z_primary']],
+    ]);
+
+    // (ii) Fallback selects secondary lanePositions[1] === 'gold' when no enemy has primary 'gold'.
+    const fallbackToSecondary = generateThreatRules(
+      makeSyntheticInput({
+        role: 'gold',
+        enemyIds: ['syn_a_secondary'],
+      }),
+      build,
+      bundle,
+    );
+    expect(
+      fallbackToSecondary.rules.map((r) => [r.id, r.matchedEnemyIds]),
+    ).toEqual([['r_lane_any', ['syn_a_secondary']]]);
+
+    // Explicit laneOpponentId still overrides inferred primary.
+    const explicitWins = generateThreatRules(
+      makeSyntheticInput({
+        role: 'gold',
+        enemyIds: ['syn_z_primary', 'syn_a_secondary'],
+        laneOpponentId: 'syn_a_secondary',
+      }),
+      build,
+      bundle,
+    );
+    expect(explicitWins.rules.map((r) => [r.id, r.matchedEnemyIds])).toEqual([
+      ['r_lane_any', ['syn_a_secondary']],
+    ]);
+  });
 });

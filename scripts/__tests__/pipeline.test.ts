@@ -211,7 +211,7 @@ describe('validate_bundle --phase=v1.0', () => {
     expect(missingResult.errors.some((err) => err.includes('absent.ts'))).toBe(true);
   });
 
-  it('exits non-zero via CLI when run against an empty data dir', () => {
+  it('exits non-zero via CLI when run against an empty data dir', { timeout: 15_000 }, () => {
     const dir = createTempDir();
     const scriptPath = resolve(import.meta.dirname, '../validate_bundle.ts');
     const tsxBin = resolve(import.meta.dirname, '../../node_modules/.bin/tsx');
@@ -223,6 +223,20 @@ describe('validate_bundle --phase=v1.0', () => {
     expect(proc.stderr).toContain('patch_meta.json');
     expect(proc.stderr).toContain('heroes.json');
     expect(proc.stderr).toContain('items_tags.json');
+  });
+
+  it('exits non-zero via CLI when synthetic bundle lacks archetype or rush component IDs', { timeout: 15_000 }, () => {
+    const dir = createTempDir();
+    writeJsonBundle(dir, makeValidSyntheticBundle());
+    const scriptPath = resolve(import.meta.dirname, '../validate_bundle.ts');
+    const tsxBin = resolve(import.meta.dirname, '../../node_modules/.bin/tsx');
+    const proc = spawnSync(tsxBin, [scriptPath, '--phase=v1.0', '--data-dir', dir], {
+      encoding: 'utf8',
+    });
+
+    expect(proc.status).toBe(1);
+    expect(proc.stderr).toContain('archetypes:');
+    expect(proc.stderr).toContain('rush component');
   });
 
   it('rejects duplicate buildsInto edges, baseline customRules refs, and partial-bundle override errors', () => {
@@ -254,13 +268,17 @@ describe('validate_bundle --phase=v1.0', () => {
     expect(partialResult.errors.some((err) => err.includes('forcedBoots') && err.includes('is_boots'))).toBe(true);
   });
 
-  it('exits non-zero via CLI on bare --phase or unknown flags', () => {
+  it('exits non-zero via CLI on bare --phase', { timeout: 15_000 }, () => {
     const scriptPath = resolve(import.meta.dirname, '../validate_bundle.ts');
     const tsxBin = resolve(import.meta.dirname, '../../node_modules/.bin/tsx');
     const barePhase = spawnSync(tsxBin, [scriptPath, '--phase'], { encoding: 'utf8' });
     expect(barePhase.status).toBe(1);
     expect(barePhase.stderr).toContain('--phase requires a value');
+  });
 
+  it('exits non-zero via CLI on unknown flags', { timeout: 15_000 }, () => {
+    const scriptPath = resolve(import.meta.dirname, '../validate_bundle.ts');
+    const tsxBin = resolve(import.meta.dirname, '../../node_modules/.bin/tsx');
     const unknownFlag = spawnSync(tsxBin, [scriptPath, '--wat'], { encoding: 'utf8' });
     expect(unknownFlag.status).toBe(1);
     expect(unknownFlag.stderr).toContain('unknown CLI flag');

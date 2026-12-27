@@ -280,7 +280,8 @@ export function generateThreatRules(
   const laneOpponent =
     input.laneOpponentId !== undefined && enemyById.has(input.laneOpponentId)
       ? enemyById.get(input.laneOpponentId)
-      : enemies.find((enemy) => enemy.lanePositions.includes(input.role));
+      : (enemies.find((enemy) => enemy.lanePositions[0] === input.role) ??
+        enemies.find((enemy) => enemy.lanePositions.includes(input.role)));
 
   const bestByTopic = new Map<string, MatchedCandidate>();
   for (const rule of bundle.rules.rules) {

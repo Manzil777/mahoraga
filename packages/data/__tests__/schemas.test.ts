@@ -318,6 +318,14 @@ describe('closed data schemas', () => {
     ).toBe(false);
   });
 
+  it('accepts 2-char and 5-char hero aliases in HeroEntrySchema', () => {
+    expect(
+      HeroEntrySchema.safeParse(
+        makeSyntheticHero({ aliases: ['yz', 'minsi', 'lance'] }),
+      ).success,
+    ).toBe(true);
+  });
+
   it('rejects empty record keys on top-level map schemas', () => {
     expect(HeroesFileSchema.safeParse({ '': makeSyntheticHero() }).success).toBe(false);
     expect(ItemsFileSchema.safeParse({ '': makeSyntheticItem() }).success).toBe(false);

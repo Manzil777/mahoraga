@@ -11,17 +11,9 @@ import type {
   ItemTagEntry,
   WaivableGuardId,
 } from '@mahoraga/data/types';
+import { UNIVERSAL_DEFENSE_FALLBACKS } from './archetypes.ts';
 
 export const MAX_ITERATIONS = 10;
-
-const UNIVERSAL_DEFENSE_FALLBACKS: readonly ItemId[] = [
-  'immortality',
-  'guardian_helmet',
-  'valkyries_shield',
-  'antique_cuirass',
-  'radiant_armor',
-  'oracle',
-];
 
 const WAIVABLE_GUARD_IDS: ReadonlySet<string> = new Set<WaivableGuardId>([
   'SINGLE_LIFEBANE_PER_HERO',

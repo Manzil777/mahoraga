@@ -3235,4 +3235,132 @@ describe('mutateBuild (slice 08 rushTrigger & lateGameSwap)', () => {
     });
     expect(uResult.guardLogs).toEqual([]);
   });
+
+  it('excludes a Tier-2 rush component evicted during Step 5 runGuards from rushTrigger even when not banned', () => {
+    const heroes = {
+      e_lane_magic: makeSyntheticHero('e_lane_magic', {
+        damageClass: 'magic',
+        lanePositions: ['mid'],
+        threatTags: ['magic_burst'],
+      }),
+    };
+
+    const bundle = createSyntheticMutateBundle({
+      heroes,
+      items: {
+        silence_robe: makeSyntheticItem('silence_robe', {
+          tier: 2,
+          cost: 500,
+          damageClass: 'universal',
+          defenseChannel: 'magic',
+          buildsInto: ['oracle'],
+          flags: ['defensive', 'lifebane'],
+        }),
+      },
+      overrides: {
+        synthetic_mage_burst: {
+          heroId: 'synthetic_mage_burst',
+          patchVerified: 'synthetic-0.0.0',
+          coreOverrides: ['dominance_ice', 'silence_robe'],
+        },
+      },
+    });
+
+    const result = mutateBuild(
+      {
+        heroId: 'synthetic_mage_burst',
+        role: 'mid',
+        enemyIds: ['e_lane_magic'],
+      },
+      bundle,
+    );
+
+    expect(result.guardLogs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          guardId: 'SINGLE_LIFEBANE_PER_HERO',
+          itemId: 'silence_robe',
+        }),
+      ]),
+    );
+    expect(result.slots.map((slot) => slot.itemId)).not.toContain('silence_robe');
+    expect(result.rushTrigger).toBeNull();
+  });
+
+  it('prefers primary lanePositions[0] enemy over lexically smaller secondary, falling back to includes(role)', () => {
+    const heroes = {
+      e_a_secondary_lethal: makeSyntheticHero('e_a_secondary_lethal', {
+        damageClass: 'magic',
+        lanePositions: ['exp', 'mid'],
+        threatTags: ['magic_burst'],
+      }),
+      e_z_primary_safe: makeSyntheticHero('e_z_primary_safe', {
+        damageClass: 'physical',
+        lanePositions: ['mid', 'exp'],
+        threatTags: [],
+      }),
+    };
+
+    const bundle = createSyntheticMutateBundle({
+      heroes,
+      items: {
+        silence_robe: makeSyntheticItem('silence_robe', {
+          tier: 2,
+          cost: 500,
+          damageClass: 'universal',
+          defenseChannel: 'magic',
+          buildsInto: ['oracle'],
+          flags: ['defensive'],
+        }),
+      },
+    });
+
+    // (i) Primary lanePositions[0] === 'mid' (e_z_primary_safe, non-lethal) beats
+    // lexically smaller secondary (e_a_secondary_lethal, mid at index 1, lethal) -> afterSlot: 3.
+    const primaryWins = mutateBuild(
+      {
+        heroId: 'synthetic_mage_burst',
+        role: 'mid',
+        enemyIds: ['e_z_primary_safe', 'e_a_secondary_lethal'],
+      },
+      bundle,
+    );
+    expect(primaryWins.rushTrigger).toMatchObject({
+      kind: 'temp_survival_hold',
+      afterSlot: 3,
+      componentId: 'silence_robe',
+    });
+
+    // (ii) Fallback selects secondary lanePositions[1] === 'mid' (e_a_secondary_lethal)
+    // when no enemy has lanePositions[0] === 'mid' -> afterSlot: 2.
+    const fallbackToSecondary = mutateBuild(
+      {
+        heroId: 'synthetic_mage_burst',
+        role: 'mid',
+        enemyIds: ['e_a_secondary_lethal'],
+      },
+      bundle,
+    );
+    expect(fallbackToSecondary.rushTrigger).toMatchObject({
+      kind: 'temp_survival_hold',
+      afterSlot: 2,
+      componentId: 'silence_robe',
+    });
+
+    // Explicit laneOpponentId still overrides inferred primary.
+    const explicitWins = mutateBuild(
+      {
+        heroId: 'synthetic_mage_burst',
+        role: 'mid',
+        enemyIds: ['e_z_primary_safe', 'e_a_secondary_lethal'],
+        laneOpponentId: 'e_a_secondary_lethal',
+      },
+      bundle,
+    );
+    expect(explicitWins.rushTrigger).toMatchObject({
+      kind: 'temp_survival_hold',
+      afterSlot: 2,
+      componentId: 'silence_robe',
+    });
+  });
 });

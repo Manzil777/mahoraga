@@ -51,9 +51,9 @@ Must contain all **134 heroes** for MLBB Patch `2.2.38` (through **Dori**), with
 | --- | --- | --- |
 | `id` | `HeroId` (`string`, unique) | Canonical lowercase hero identifier referenced across overrides, rules, and fixtures. |
 | `name` | `string` | Official hero display name. |
-| `aliases` | `string[]` | Curated slang for the collision-proof picker. PRD Section 7.2 specifies 2–4 char slang (note: PRD Section 5 also cites 5-char examples `minsi` and `lance`; confirm exact max-length policy before finalizing alias entries). |
+| `aliases` | `string[]` | Curated **2–5 char** slang for the collision-proof picker (approved policy per [issues/decisions.md](../issues/decisions.md), matching PRD Section 5 examples `yz`, `minsi`, and `lance`, superseding PRD Section 7.2's 2–4 char note). `HeroEntrySchema` uses `z.string().min(1)` and does not enforce a 4-char cap. |
 | `roles` | `Role[]` | Subset of `'gold' \| 'mid' \| 'exp' \| 'jungle' \| 'roam'`. |
-| `lanePositions` | `Role[]` | Primary lane position(s); drives inferred lane opponent in Fast Mode and fuzzing. |
+| `lanePositions` | `Role[]` | Ordered primary-first (`[primary, ...secondary]`). Drives inferred lane-opponent selection in Fast Mode and fuzzing: prefers `lanePositions[0] === role`, falling back to `lanePositions.includes(role)` (lexically smallest matching enemy ID). |
 | `archetypeId` | `ArchetypeId` | Exactly 1 of the 14 closed archetypes: `mm_trinity`, `mm_crit`, `mm_caster_pen`, `mm_magic_dps`, `mage_burst`, `mage_dps_burn`, `assassin_phys_pen`, `assassin_magic_dive`, `fighter_sustain`, `fighter_burst`, `fighter_magic_bruiser`, `tank_roam`, `tank_jungle`, `support_enchanter`. |
 | `damageClass` | `'physical' \| 'magic'` | Note: hero entries are strictly `'physical' \| 'magic'` (never `'universal'`; `'universal'` applies only to items and frontline tank archetypes). |
 | `threatTags` | `ThreatTag[]` (**2 to 4** entries) | Closed 12-tag enum: `heavy_heal_shield`, `dash_lock`, `magic_burst`, `magic_dps`, `phys_dive_burst`, `atk_spd_onhit`, `crit_mm`, `high_hp_tank`, `high_armor_stack`, `heavy_cc`, `excess_single_burst`, `poke_siege`. |
@@ -151,7 +151,7 @@ Validated against `SpellEntrySchema` (PRD Section 7.2 & `issues/decisions.md` ru
 | `name` | `string` | Display name. |
 | `cooldownSec` | positive integer | Verified Patch `2.2.38` cooldown in seconds. |
 | `swapTrigger` *(optional)* | object | Omit if the spell has no automatic swap hint. |
-| `swapTrigger.minTagCounts` | partial `Record<ThreatTag, positive integer>` | Zod v4 `partialRecord` semantics: only specify required tags. Thresholds count **unique enemy heroes** per tag (never raw tag sums). |
+| `swapTrigger.minTagCounts` | partial `Record<ThreatTag, positive integer>` | Zod v4 `z.partialRecord` semantics: only specify required tags. Thresholds count **unique enemy heroes** per tag (never raw tag sums). |
 | `swapTrigger.minSquishiness` *(optional)* | integer `1..5` | Minimum hero `squishiness` required for the hint. |
 | `swapTrigger.excludeRoles` *(optional)* | `Role[]` | Roles where the swap hint is suppressed (e.g., `['jungle']` for `purify`, because Jungle locks `retribution`). |
 | `swapTrigger.reason` | `string` | Short loading-screen explanation string. |
