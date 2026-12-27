@@ -359,3 +359,15 @@ export interface ThreatMatrixRow {
   gate: 'always' | 'dash_lock';
   tiers: Partial<Record<ThreatTier, readonly ItemId[]>>;
 }
+
+export type HeroPoolTier = 'main' | 'comfort' | 'unfamiliar' | 'muted';
+
+export interface PoolPayloadEntry {
+  tier: HeroPoolTier;
+  wlDelta?: number;
+}
+
+export interface PoolPayload {
+  version: 1;
+  entries: Record<HeroId, PoolPayloadEntry>;
+}

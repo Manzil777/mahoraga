@@ -11,6 +11,7 @@ import type {
   GuardId,
   HeroEntry,
   HeroOverride,
+  HeroPoolTier,
   HeroSelfTag,
   HeroWaiver,
   ItemAffinityMap,
@@ -19,6 +20,8 @@ import type {
   ItemTagEntry,
   PatchMeta,
   PatchSource,
+  PoolPayload,
+  PoolPayloadEntry,
   Role,
   RuleEntry,
   RulePrecedence,
@@ -307,3 +310,20 @@ export const OverridesFileSchema = z.record(
   z.string().min(1),
   HeroOverrideSchema,
 );
+
+export const HeroPoolTierSchema = z.enum([
+  'main',
+  'comfort',
+  'unfamiliar',
+  'muted',
+]) satisfies z.ZodType<HeroPoolTier>;
+
+export const PoolPayloadEntrySchema = z.strictObject({
+  tier: HeroPoolTierSchema,
+  wlDelta: z.number().finite().min(-0.15).max(0.15).optional(),
+}) satisfies z.ZodType<PoolPayloadEntry>;
+
+export const PoolPayloadSchema = z.strictObject({
+  version: z.literal(1),
+  entries: z.record(z.string().min(1), PoolPayloadEntrySchema),
+}) satisfies z.ZodType<PoolPayload>;
