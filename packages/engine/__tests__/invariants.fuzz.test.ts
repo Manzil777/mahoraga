@@ -957,6 +957,7 @@ describe('engine invariants and fuzz suite (slice 10)', () => {
             waivers: override?.waivers,
             bannedItems: override?.bannedItems,
             coreItemIds: coreIds,
+            rejectedIds: override?.bannedItems ?? [],
             archetypeId: hero.archetypeId,
             archetypeDamageClass: archetype.damageClass,
             fallbackCandidates: [...archetype.defaultFlexItems],
@@ -986,6 +987,9 @@ describe('engine invariants and fuzz suite (slice 10)', () => {
         if (role === 'roam') {
           roamRuns += 1;
           expect(build.slots[0].modifier?.kind).toBe('roam_blessing');
+          expect(['favor', 'conceal', 'dire_hit', 'encourage']).toContain(
+            build.slots[0].modifier?.id,
+          );
         }
 
         // rushTrigger invariants.
@@ -1008,6 +1012,7 @@ describe('engine invariants and fuzz suite (slice 10)', () => {
                 build.slots[rush.targetSlot - 1]?.itemId,
               );
             }
+            expect(component?.buildsInto).toContain(rush.targetItemId);
             expect(rush.sellAtSlot).toBeUndefined();
           } else {
             tempSurvivalHoldCount += 1;

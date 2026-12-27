@@ -894,7 +894,8 @@ function selectRushTrigger(
   const laneOpponent =
     input.laneOpponentId !== undefined && enemyById.has(input.laneOpponentId)
       ? enemyById.get(input.laneOpponentId)
-      : enemies.find((enemy) => enemy.lanePositions.includes(input.role));
+      : (enemies.find((enemy) => enemy.lanePositions[0] === input.role) ??
+        enemies.find((enemy) => enemy.lanePositions.includes(input.role)));
   const lethalEnemies = enemies.filter((enemy) =>
     hasAnyTag(enemy, LETHAL_RUSH_TAGS),
   );
@@ -1222,6 +1223,10 @@ export function mutateBuild(
   ];
 
   // Step 6: Early Tier-2 rushTrigger (max 1 primary pill).
+  const swapRejectedIds = new Set<ItemId>([
+    ...rejectedIds,
+    ...guardResult.rejectedIds,
+  ]);
   const rushTrigger = selectRushTrigger(
     input,
     archetype.damageClass,
@@ -1229,15 +1234,11 @@ export function mutateBuild(
     enemies,
     itemSlots,
     flexScoresByItemId,
-    rejectedIds,
+    swapRejectedIds,
     bundle,
   );
 
   // Step 7: Guard-validated bootless lateGameSwap.
-  const swapRejectedIds = new Set<ItemId>([
-    ...rejectedIds,
-    ...guardResult.rejectedIds,
-  ]);
   const lateGameSwap = selectLateGameSwap(
     hero,
     archetype.damageClass,

@@ -12,6 +12,10 @@ import {
   SpellsFileSchema,
 } from '../packages/data/schemas.ts';
 import type { ArchetypeDef, ItemTagEntry } from '../packages/data/types.ts';
+import {
+  ARCHETYPES,
+  RUSH_COMPONENTS_BY_CLASS,
+} from '../packages/engine/archetypes.ts';
 
 interface SafeParseIssue {
   path: ReadonlyArray<PropertyKey>;
@@ -433,6 +437,10 @@ if (isCliEntry) {
   const result = validateBundle(args.dataDir, {
     phase: args.phase,
     withAssets: args.withAssets,
+    archetypes: Object.values(ARCHETYPES),
+    rushComponentIds: [
+      ...new Set(Object.values(RUSH_COMPONENTS_BY_CLASS).flat()),
+    ],
   });
 
   for (const notice of result.notices) {

@@ -87,7 +87,7 @@
   * `feat/09-threat-rules`
   * `feat/10-engine-api-fuzz-suite`
 * Small Conventional Commits. Stage by explicit file name — never `git add -A`.
-* Merge with `git merge --no-ff` **only after** verifier and judge pass **and** typecheck, lint, and tests pass (showing real output). Exception: `chore/01` is docs-only, so it needs only the verifier and judge.
+* Merge with `git merge --no-ff` **only after** verifier and judge pass **and** typecheck, lint, and tests pass (showing real output). Exception: `chore/01` is docs-only, so it needs only the verifier and judge. *(Superseded on merge target: see **Post-Foundation Rulings (2026-12-27)** #1 below — never merge directly onto `main`.)*
 * `#09` parallel worktree setup (only after `#03` is merged): create under `.worktrees/` and install with:
   ```bash
   mise exec -- pnpm install --offline --frozen-lockfile --store-dir /home/kangura/Manzil/projects/mahoraga/.pnpm-store
@@ -126,3 +126,11 @@
 * Exclude `.pnpm-store/` and `.worktrees/` in ESLint (a global `ignores` block), Vitest (extend `configDefaults.exclude`), and `tsconfig`.
 * Commit `mise.toml` in `chore/02`.
 * Ask before adding anything to `allowBuilds`.
+
+---
+
+## Post-Foundation Rulings (2026-12-27)
+
+1. **New merge policy (replaces §4 merge-to-main rule):** Never commit or merge directly on `main`. Each slice gets its own branch (`<type>/<slice-num>-<slug>` or `<type>/<slug>`). After Verifier and Judge pass, merge with `--no-ff` into `integration/<track>`; the user pushes that branch and merges into `main` via PR. Single-commit tracks (like `chore/polish-engine-validator`) need no integration branch.
+2. **Inferred lane opponent:** In both `mutateBuild.ts` and `threatRules.ts`, explicit `laneOpponentId` (when in `enemyIds`) wins; otherwise prefer `enemy.lanePositions[0] === role`, falling back to `enemy.lanePositions.includes(role)` (on lexically sorted enemies for permutation invariance). `lanePositions` is ordered primary-first (`[primary, ...secondary]`).
+3. **Hero alias length:** Curated hero aliases allow **2–5 chars** (resolving the PRD §7.2 `2–4` vs. §5 `minsi`/`lance` mismatch). `HeroEntrySchema` keeps `z.string().min(1)` without imposing a 4-char cap.
