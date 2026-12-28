@@ -1,4 +1,5 @@
 import js from '@eslint/js';
+import reactHooks from 'eslint-plugin-react-hooks';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
@@ -6,15 +7,20 @@ export default tseslint.config(
     ignores: [
       '.mise-data/**',
       '.pnpm-store/**',
+      '.venv/**',
       '.worktrees/**',
       'node_modules/**',
-      'dist/**',
+      '**/dist/**',
       'playwright-report/**',
       'test-results/**',
     ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
+  {
+    files: ['apps/web/**/*.{ts,tsx}'],
+    ...reactHooks.configs.flat.recommended,
+  },
   {
     files: ['packages/engine/**/*.{ts,mts,cts,js,mjs,cjs}'],
     rules: {

@@ -16,5 +16,5 @@
       "@mahoraga/data/types": ["./packages/data/types.ts"]
     }
   },
-  "exclude": [".mise-data", ".pnpm-store", ".worktrees", "node_modules", "dist"]
+  "exclude": [".mise-data", ".pnpm-store", ".venv", ".worktrees", "node_modules", "**/dist"]
 }
