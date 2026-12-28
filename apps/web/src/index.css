@@ -1,0 +1,70 @@
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('/fonts/inter-subset.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('/fonts/jetbrains-mono-subset.woff2') format('woff2');
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #0b0f17;
+  --surface: #131a26;
+  --text: #e6edf7;
+  --muted: #9aa7bd;
+  --warn-bg: #3b2606;
+  --warn-border: #d97706;
+  --warn-text: #fde68a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+code {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+.synthetic-banner {
+  background: var(--warn-bg);
+  border-bottom: 1px solid var(--warn-border);
+  color: var(--warn-text);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 0.5rem 1rem;
+  text-align: center;
+}
+
+.scaffold-main {
+  margin: 0 auto;
+  max-width: 64rem;
+  padding: 2rem 1rem;
+}
+
+.scaffold-meta {
+  color: var(--muted);
+}
+
+.scaffold-copy {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
