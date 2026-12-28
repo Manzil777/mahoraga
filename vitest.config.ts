@@ -12,7 +12,27 @@ export default defineConfig({
       ...configDefaults.exclude,
       '.mise-data/**',
       '.pnpm-store/**',
+      '.venv/**',
       '.worktrees/**',
+      '**/dist/**',
+    ],
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'node',
+          environment: 'node',
+          include: ['packages/**/*.test.ts', 'scripts/**/*.test.ts'],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'web',
+          environment: 'jsdom',
+          include: ['apps/web/src/**/*.test.{ts,tsx}'],
+        },
+      },
     ],
   },
 });

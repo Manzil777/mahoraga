@@ -1,5 +1,6 @@
 packages:
   - packages/*
+  - apps/*
 saveExact: true
 minimumReleaseAge: 20160
 storeDir: .pnpm-store
