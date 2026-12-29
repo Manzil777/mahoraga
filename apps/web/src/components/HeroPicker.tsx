@@ -302,8 +302,8 @@ export function HeroPicker({
           onKeyDown={handleKeyDown}
         />
         <p id="picker-key-hints" className="picker-hints">
-          <kbd>/</kbd> Focus · <kbd>1–4</kbd> Select · <kbd>Enter</kbd>/
-          <kbd>Tab</kbd> Next · <kbd>Esc</kbd> Clear · <kbd>Backspace</kbd>{' '}
+          <kbd>/</kbd> Focus · <kbd>1–4</kbd> Select · <kbd>Enter</kbd> Next (
+          <kbd>Tab</kbd> when typing) · <kbd>Esc</kbd> Clear · <kbd>Backspace</kbd>{' '}
           Undo · <kbd>L</kbd> Lane
         </p>
       </div>

@@ -1,16 +1,66 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { DataBundle, HeroId } from '@mahoraga/data/types';
 import { ARCHETYPES } from '@mahoraga/engine';
 import { BlueprintCard } from './components/BlueprintCard.tsx';
 import { Footer } from './components/Footer.tsx';
 import { HeroPicker } from './components/HeroPicker.tsx';
+import { MobileBottomSheet } from './components/MobileBottomSheet.tsx';
 import { RoleStrip } from './components/RoleStrip.tsx';
 import { TelemetrySettings } from './components/TelemetrySettings.tsx';
 import { UpdatePill } from './components/UpdatePill.tsx';
 import { isSyntheticBundle, loadDataBundle } from './data/loadDataBundle.ts';
 import type { StorageBacking } from './store/storage.ts';
-import { useDraftStore } from './store/useDraftStore.ts';
+import { type DraftSlot, useDraftStore } from './store/useDraftStore.ts';
 import './styles/desktop.css';
+import './styles/mobile.css';
+
+const MOBILE_MEDIA_QUERY = '(max-width: 767.98px)';
+
+function subscribeMobileViewport(onStoreChange: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return () => {};
+  }
+  const mql = window.matchMedia(MOBILE_MEDIA_QUERY);
+  if (typeof mql.addEventListener === 'function') {
+    mql.addEventListener('change', onStoreChange);
+    return () => {
+      mql.removeEventListener('change', onStoreChange);
+    };
+  }
+  if (typeof mql.addListener === 'function') {
+    mql.addListener(onStoreChange);
+    return () => {
+      mql.removeListener(onStoreChange);
+    };
+  }
+  return () => {};
+}
+
+function getMobileViewportSnapshot(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia(MOBILE_MEDIA_QUERY).matches;
+}
+
+function getMobileViewportServerSnapshot(): boolean {
+  return false;
+}
+
+function useIsMobileViewport(): boolean {
+  return useSyncExternalStore(
+    subscribeMobileViewport,
+    getMobileViewportSnapshot,
+    getMobileViewportServerSnapshot,
+  );
+}
 
 export interface PwaUpdateProps {
   needRefresh: boolean;
@@ -66,6 +116,7 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
     laneOpponentSource,
     activeSlot,
     canUndo,
+    recentHeroIds,
     storageFallback,
     telemetryEnabled,
     telemetryEntries,
@@ -84,35 +135,69 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
   } = store;
 
   const [query, setQuery] = useState('');
+  const [isSheetOpen, setIsSheetOpen] = useState(false);
   const pickerInputRef = useRef<HTMLInputElement | null>(null);
+  const isMobile = useIsMobileViewport();
+  const [prevIsMobile, setPrevIsMobile] = useState(isMobile);
+  if (prevIsMobile !== isMobile) {
+    setPrevIsMobile(isMobile);
+    if (!isMobile) {
+      setIsSheetOpen(false);
+    }
+  }
   const isLocked = phase === 'locked';
+  const sheetOpen = isMobile && !isLocked && isSheetOpen;
+
+  const handleSelectSlot = useCallback(
+    (slot: DraftSlot) => {
+      setActiveSlot(slot);
+      if (isMobile && phase === 'draft') {
+        setIsSheetOpen(true);
+      }
+    },
+    [isMobile, phase, setActiveSlot],
+  );
 
   const handleSelectHero = useCallback(
     (selectedId: HeroId, options?: { autoAdvance?: boolean }): boolean => {
       const accepted = selectHeroForActiveSlot(selectedId, options);
       if (accepted) {
         setQuery('');
-        pickerInputRef.current?.focus();
+        if (!isMobile) {
+          pickerInputRef.current?.focus();
+        }
       }
       return accepted;
     },
-    [selectHeroForActiveSlot],
+    [isMobile, selectHeroForActiveSlot],
   );
 
   const handleResetDraft = useCallback(() => {
     setQuery('');
+    setIsSheetOpen(false);
     resetDraft();
-    pickerInputRef.current?.focus();
-  }, [resetDraft]);
+    if (!isMobile) {
+      pickerInputRef.current?.focus();
+    }
+  }, [isMobile, resetDraft]);
+
+  const handleLockBlueprint = useCallback(() => {
+    setIsSheetOpen(false);
+    lockBlueprint();
+  }, [lockBlueprint]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (sheetOpen) {
+        return;
+      }
+
       const mod = event.ctrlKey || event.metaKey;
 
       if (mod && event.key === 'Enter') {
         if (phase === 'draft' && heroId !== null) {
           event.preventDefault();
-          lockBlueprint();
+          handleLockBlueprint();
         }
         return;
       }
@@ -135,8 +220,10 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
       }
 
       if (event.key === '/') {
-        event.preventDefault();
-        pickerInputRef.current?.focus();
+        if (!isMobile) {
+          event.preventDefault();
+          pickerInputRef.current?.focus();
+        }
         return;
       }
 
@@ -161,10 +248,12 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
     canUndo,
     enemies,
     enemyIds,
+    handleLockBlueprint,
     heroId,
+    isMobile,
     laneOpponentId,
-    lockBlueprint,
     phase,
+    sheetOpen,
     toggleLaneOpponent,
     undo,
   ]);
@@ -230,7 +319,7 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
             laneOpponentSource={laneOpponentSource}
             query={query}
             onQueryChange={setQuery}
-            onSelectSlot={setActiveSlot}
+            onSelectSlot={handleSelectSlot}
             onSelectHero={handleSelectHero}
             onClearSlot={clearSlot}
             onPopPreviousSlot={popPreviousSlot}
@@ -261,7 +350,7 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
               type="button"
               className="primary-btn"
               disabled={isLocked || heroId === null}
-              onClick={() => lockBlueprint()}
+              onClick={handleLockBlueprint}
             >
               Lock Blueprint
             </button>
@@ -301,6 +390,20 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
       </main>
 
       <Footer />
+
+      {sheetOpen && (
+        <MobileBottomSheet
+          bundle={resolvedBundle}
+          role={role}
+          heroId={heroId}
+          enemies={enemies}
+          activeSlot={activeSlot}
+          recentHeroIds={recentHeroIds}
+          onSelectHero={handleSelectHero}
+          onClose={() => setIsSheetOpen(false)}
+          disabled={isLocked}
+        />
+      )}
     </div>
   );
 }

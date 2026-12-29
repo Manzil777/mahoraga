@@ -610,6 +610,9 @@ describe('Desktop Fast Mode UI (slice 17)', () => {
     const search = screen.getByLabelText(/Search for/i) as HTMLInputElement;
     search.focus();
 
+    const hints = document.querySelector('#picker-key-hints');
+    expect(hints?.textContent).toMatch(/Enter\s+Next\s*\(Tab\s+when\s+typing\)/);
+
     const emptyTabEvent = new KeyboardEvent('keydown', {
       key: 'Tab',
       bubbles: true,
