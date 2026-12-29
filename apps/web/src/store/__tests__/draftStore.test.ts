@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import type { DataBundle } from '@mahoraga/data/types';
+import type { DataBundle, Role, RuleEntry } from '@mahoraga/data/types';
+import { generateThreatRules, mutateBuild } from '@mahoraga/engine';
 import { createSyntheticWebBundle } from '../../data/fixtures/synthetic_web_bundle.ts';
 import {
   computeTelemetrySummary,
@@ -494,6 +495,116 @@ describe('resolveLaneOpponent', () => {
       resolveLaneOpponent('roam', ['syn_primary_b'], null, bundle),
     ).toEqual({ laneOpponentId: null, source: null });
   });
+
+  it('agrees with generateThreatRules lane_opponent matchedEnemyIds[0] across precedence, permutations, explicit, prototype, and no-match cases', () => {
+    const base = makeLaneTestBundle();
+    const laneRule: RuleEntry = {
+      id: 'syn_parity_lane',
+      topicKey: 'parity_lane',
+      precedence: 'lane_opponent',
+      priority: 999,
+      templateWhenBuilt: 'Lane check',
+    };
+    const bundle: DataBundle = {
+      ...base,
+      rules: {
+        ...base.rules,
+        rules: [laneRule, ...base.rules.rules],
+      },
+    };
+
+    const cases: readonly {
+      label: string;
+      role: Role;
+      enemyIds: string[];
+      explicitLaneOpponentId: string | null;
+      expected: string | null;
+    }[] = [
+      {
+        label: 'primary beats secondary',
+        role: 'gold',
+        enemyIds: ['syn_secondary_a', 'syn_primary_z'],
+        explicitLaneOpponentId: null,
+        expected: 'syn_primary_z',
+      },
+      {
+        label: 'lexical tie-break permutation A',
+        role: 'gold',
+        enemyIds: ['syn_primary_z', 'syn_primary_b', 'syn_secondary_a'],
+        explicitLaneOpponentId: null,
+        expected: 'syn_primary_b',
+      },
+      {
+        label: 'lexical tie-break permutation B',
+        role: 'gold',
+        enemyIds: ['syn_secondary_a', 'syn_primary_b', 'syn_primary_z'],
+        explicitLaneOpponentId: null,
+        expected: 'syn_primary_b',
+      },
+      {
+        label: 'secondary fallback',
+        role: 'gold',
+        enemyIds: ['syn_secondary_c', 'syn_secondary_a'],
+        explicitLaneOpponentId: null,
+        expected: 'syn_secondary_a',
+      },
+      {
+        label: 'explicit valid laneOpponentId',
+        role: 'gold',
+        enemyIds: ['syn_primary_b', 'syn_secondary_a'],
+        explicitLaneOpponentId: 'syn_secondary_a',
+        expected: 'syn_secondary_a',
+      },
+      {
+        label: 'explicit absent laneOpponentId',
+        role: 'gold',
+        enemyIds: ['syn_primary_b'],
+        explicitLaneOpponentId: 'syn_secondary_a',
+        expected: 'syn_primary_b',
+      },
+      {
+        label: 'explicit prototype key (__proto__)',
+        role: 'gold',
+        enemyIds: ['syn_primary_b', 'syn_secondary_a'],
+        explicitLaneOpponentId: '__proto__',
+        expected: 'syn_primary_b',
+      },
+      {
+        label: 'no-match',
+        role: 'roam',
+        enemyIds: ['syn_primary_b'],
+        explicitLaneOpponentId: null,
+        expected: null,
+      },
+    ];
+
+    for (const tc of cases) {
+      const storeResolved = resolveLaneOpponent(
+        tc.role,
+        tc.enemyIds,
+        tc.explicitLaneOpponentId,
+        bundle,
+      );
+      const input = {
+        heroId: 'syn_ka_alpha',
+        role: tc.role,
+        enemyIds: tc.enemyIds,
+        ...(tc.explicitLaneOpponentId !== null
+          ? { laneOpponentId: tc.explicitLaneOpponentId }
+          : {}),
+      };
+      const build = mutateBuild(input, bundle);
+      const threat = generateThreatRules(input, build, bundle);
+      const emittedLaneRule = threat.rules.find(
+        (rule) => rule.id === 'syn_parity_lane',
+      );
+      const engineLaneOpponent = emittedLaneRule?.matchedEnemyIds[0] ?? null;
+
+      expect(storeResolved.laneOpponentId, tc.label).toBe(tc.expected);
+      expect(engineLaneOpponent, tc.label).toBe(tc.expected);
+      expect(storeResolved.laneOpponentId, tc.label).toBe(engineLaneOpponent);
+    }
+  });
 });
 
 describe('useDraftStore', () => {
@@ -893,5 +1004,91 @@ describe('useDraftStore', () => {
     expect(result.current.role).toBe('gold');
     expect(result.current.heroId).toBeNull();
     expect(result.current.undoCount).toBe(5);
+  });
+
+  it('records telemetry only on the first lock of each draft, including when toggled on before relock, and resets after resetDraft', () => {
+    const bundle = createSyntheticWebBundle();
+    const backing = makeMemoryBacking();
+    let clock = Date.UTC(2026, 11, 29, 12, 0, 0);
+    const { result } = renderHook(() =>
+      useDraftStore({
+        bundle,
+        initialRole: 'gold',
+        storage: backing,
+        now: () => clock,
+      }),
+    );
+
+    act(() => {
+      result.current.setTelemetryEnabled(true);
+    });
+
+    clock += 3500;
+    act(() => {
+      result.current.selectHeroForActiveSlot('syn_ka_alpha');
+      expect(result.current.lockBlueprint()).toBe(true);
+    });
+    expect(result.current.telemetryEntries).toHaveLength(1);
+    const firstEntry = result.current.telemetryEntries[0];
+    expect(firstEntry?.lockDurationMs).toBe(3500);
+
+    // Unlock, advance 30s, switch role & hero, and relock: phase/lastMatch update, telemetry stays length 1.
+    clock += 30_000;
+    act(() => {
+      result.current.unlockDraft();
+      result.current.setRole('mid');
+      result.current.setActiveSlot({ kind: 'hero' });
+      result.current.selectHeroForActiveSlot('syn_ka_beta');
+      expect(result.current.lockBlueprint()).toBe(true);
+    });
+    expect(result.current.phase).toBe('locked');
+    expect(result.current.lastMatch).toEqual({
+      heroId: 'syn_ka_beta',
+      role: 'mid',
+      lockedAtMs: clock,
+    });
+    expect(result.current.telemetryEntries).toHaveLength(1);
+    expect(result.current.telemetryEntries[0]).toEqual(firstEntry);
+
+    // New draft after resetDraft records a fresh second entry.
+    clock += 5000;
+    act(() => {
+      result.current.resetDraft();
+    });
+    clock += 2200;
+    act(() => {
+      result.current.selectHeroForActiveSlot('syn_ka_gamma');
+      expect(result.current.lockBlueprint()).toBe(true);
+    });
+    expect(result.current.telemetryEntries).toHaveLength(2);
+    expect(result.current.telemetryEntries[1]?.lockDurationMs).toBe(2200);
+
+    // If telemetryEnabled was false on first lock and toggled true before relock, relock still must NOT record.
+    const backing2 = makeMemoryBacking();
+    let clock2 = Date.UTC(2026, 11, 29, 13, 0, 0);
+    const hook2 = renderHook(() =>
+      useDraftStore({
+        bundle,
+        initialRole: 'gold',
+        storage: backing2,
+        now: () => clock2,
+      }),
+    );
+
+    clock2 += 2000;
+    act(() => {
+      hook2.result.current.selectHeroForActiveSlot('syn_ka_alpha');
+      expect(hook2.result.current.lockBlueprint()).toBe(true);
+    });
+    expect(hook2.result.current.telemetryEntries).toEqual([]);
+
+    clock2 += 30_000;
+    act(() => {
+      hook2.result.current.unlockDraft();
+      hook2.result.current.setTelemetryEnabled(true);
+      expect(hook2.result.current.lockBlueprint()).toBe(true);
+    });
+    expect(hook2.result.current.phase).toBe('locked');
+    expect(hook2.result.current.telemetryEntries).toEqual([]);
   });
 });
