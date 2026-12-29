@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -215,6 +215,24 @@ describe('validate_bundle --phase=v1.0', () => {
     });
     expect(missingResult.ok).toBe(false);
     expect(missingResult.errors.some((err) => err.includes('absent.ts'))).toBe(true);
+  });
+
+  it('validates the real apps/web/src/graphics/svgBadges.ts under 40 KB with --with-assets against a temp synthetic bundle', () => {
+    const dir = createTempDir();
+    writeJsonBundle(dir, makeValidSyntheticBundle());
+    const svgAssetPath = resolve('apps/web/src/graphics/svgBadges.ts');
+
+    expect(statSync(svgAssetPath).size).toBeLessThan(40 * 1024);
+
+    const result = validateBundle(dir, {
+      phase: 'v1.0',
+      withAssets: true,
+      svgAssetPath,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.errors).toEqual([]);
+    expect(result.notices.some((note) => note.includes('skipped:') && note.includes('svgBadges.ts'))).toBe(false);
   });
 
   it('exits non-zero via CLI when run against an empty data dir', { timeout: 15_000 }, () => {
