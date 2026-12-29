@@ -59,6 +59,7 @@ interface DraftSnapshot {
 
 interface StoreState {
   phase: DraftPhase;
+  hasRecordedLock: boolean;
   draft: DraftSnapshot;
   undoStack: readonly DraftSnapshot[];
   selectionCount: number;
@@ -335,6 +336,7 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
         storage,
         state: {
           phase: 'draft',
+          hasRecordedLock: false,
           draft: createEmptyDraft(initialRole),
           undoStack: [],
           selectionCount: 0,
@@ -578,18 +580,21 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     };
 
     storage.setItem(LAST_MATCH_KEY, JSON.stringify(nextLastMatch));
-    const nextTelemetryEntries = recordTelemetryLock(storage, {
-      nowMs,
-      mode: 'fast',
-      lockDurationMs,
-      selectionCount: current.selectionCount,
-      undoCount: current.undoCount,
-      exportedPng: false,
-    });
+    const nextTelemetryEntries = current.hasRecordedLock
+      ? current.telemetryEntries
+      : recordTelemetryLock(storage, {
+          nowMs,
+          mode: 'fast',
+          lockDurationMs,
+          selectionCount: current.selectionCount,
+          undoCount: current.undoCount,
+          exportedPng: false,
+        });
 
     commit({
       ...current,
       phase: 'locked',
+      hasRecordedLock: true,
       lastMatch: nextLastMatch,
       telemetryEntries: nextTelemetryEntries,
       storageFallback: storage.isFallback(),
@@ -614,6 +619,7 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     commit({
       ...current,
       phase: 'draft',
+      hasRecordedLock: false,
       draft: createEmptyDraft(initialRole),
       undoStack: [],
       selectionCount: 0,
