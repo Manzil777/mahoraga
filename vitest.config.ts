@@ -15,6 +15,7 @@ export default defineConfig({
       '.venv/**',
       '.worktrees/**',
       '**/dist/**',
+      '**/e2e/**',
     ],
     projects: [
       {
