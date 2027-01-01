@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { type MouseEvent, type RefObject, useMemo, useState } from 'react';
 import type { HeroEntry, HeroId, HeroPoolTier } from '@mahoraga/data/types';
 import {
   formatPoolTierLabel,
@@ -16,6 +16,10 @@ export interface HeroPoolPanelProps {
   validHeroIds?: ReadonlySet<HeroId>;
   onSetTier: (heroId: HeroId, tier: HeroPoolTier | null) => void;
   onLoadPoolCode?: (rawCode: string) => boolean;
+  open?: boolean;
+  onToggle?: () => void;
+  detailsRef?: RefObject<HTMLDetailsElement | null>;
+  summaryRef?: RefObject<HTMLElement | null>;
 }
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
@@ -34,7 +38,23 @@ export function HeroPoolPanel({
   validHeroIds,
   onSetTier,
   onLoadPoolCode,
+  open,
+  onToggle,
+  detailsRef,
+  summaryRef,
 }: HeroPoolPanelProps) {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const isControlled = open !== undefined;
+  const isOpen = isControlled ? open : internalOpen;
+
+  const handleSummaryClick = (event: MouseEvent<HTMLElement>) => {
+    event.preventDefault();
+    if (isControlled) {
+      onToggle?.();
+    } else {
+      setInternalOpen((prev) => !prev);
+    }
+  };
   const sortedHeroes = useMemo(() => {
     const list: HeroEntry[] = [];
     for (const id of Object.keys(heroes)) {
@@ -69,8 +89,14 @@ export function HeroPoolPanel({
   }, [heroPool, sortedHeroes]);
 
   return (
-    <details className="hero-pool-disclosure">
-      <summary className="hero-pool-disclosure__summary">Hero Pool</summary>
+    <details ref={detailsRef} className="hero-pool-disclosure" open={isOpen}>
+      <summary
+        ref={summaryRef}
+        className="hero-pool-disclosure__summary"
+        onClick={handleSummaryClick}
+      >
+        Hero Pool
+      </summary>
       <div className="hero-pool-panel">
         <div className="hero-pool-panel__header">
           <h2 className="hero-pool-panel__title">Local Hero Pool</h2>

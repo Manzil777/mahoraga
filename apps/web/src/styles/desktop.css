@@ -130,6 +130,14 @@ summary:focus-visible {
   gap: 0.65rem;
 }
 
+.desktop-header__popover-triggers {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: nowrap;
+}
+
 .update-pill {
   display: inline-flex;
   align-items: center;
@@ -155,6 +163,7 @@ summary:focus-visible {
 
 .settings-disclosure {
   position: relative;
+  flex: 0 0 auto;
 }
 
 .settings-disclosure__summary {
@@ -167,6 +176,7 @@ summary:focus-visible {
   padding: 0.38rem 0.75rem;
   font-size: 0.8125rem;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .settings-disclosure__summary::-webkit-details-marker {
@@ -174,12 +184,21 @@ summary:focus-visible {
 }
 
 .settings-panel {
-  margin-top: 0.5rem;
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  right: 0;
+  z-index: 40;
+  margin-top: 0;
   padding: 0.9rem 1rem;
   border: 1px solid var(--border-strong);
   border-radius: 0.75rem;
   background: var(--surface);
+  width: min(21rem, calc(100vw - 2rem));
   min-width: 19rem;
+  max-height: min(75vh, 38rem);
+  max-height: min(75dvh, calc(100dvh - 5.5rem));
+  overflow-y: auto;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
@@ -325,7 +344,8 @@ summary:focus-visible {
   gap: 0.35rem;
 }
 
-.slot-chip--hero {
+.slot-chip--hero,
+.slot-chip--enemy-last {
   grid-column: span 2;
 }
 
@@ -771,6 +791,17 @@ kbd {
   gap: 0.35rem;
 }
 
+@media (min-width: 768px) {
+  .buy-order-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .slot-card {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
 .slot-card--boot {
   border-color: #475569;
 }
@@ -995,6 +1026,7 @@ kbd {
 
 .hero-pool-disclosure {
   position: relative;
+  flex: 0 0 auto;
 }
 
 .hero-pool-disclosure__summary {
@@ -1007,6 +1039,7 @@ kbd {
   padding: 0.38rem 0.75rem;
   font-size: 0.8125rem;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .hero-pool-disclosure__summary::-webkit-details-marker {
@@ -1014,13 +1047,22 @@ kbd {
 }
 
 .hero-pool-panel {
-  margin-top: 0.5rem;
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  right: 0;
+  z-index: 40;
+  margin-top: 0;
   padding: 0.9rem 1rem;
   border: 1px solid var(--border-strong);
   border-radius: 0.75rem;
   background: var(--surface);
+  width: min(24rem, calc(100vw - 2rem));
   min-width: 21rem;
   max-width: 26rem;
+  max-height: min(75vh, 38rem);
+  max-height: min(75dvh, calc(100dvh - 5.5rem));
+  overflow-y: auto;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
   display: flex;
   flex-direction: column;
   gap: 0.75rem;

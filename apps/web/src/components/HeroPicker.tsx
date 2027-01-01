@@ -205,6 +205,9 @@ export function HeroPicker({
 
           const chipClasses = ['slot-chip'];
           if (slot.kind === 'hero') chipClasses.push('slot-chip--hero');
+          if (slot.kind === 'enemy' && slot.index === enemies.length - 1) {
+            chipClasses.push('slot-chip--enemy-last');
+          }
           if (isActive) chipClasses.push('slot-chip--active');
           if (filledId !== null) chipClasses.push('slot-chip--filled');
 

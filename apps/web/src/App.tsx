@@ -118,6 +118,17 @@ function isEditableElement(target: EventTarget | null): boolean {
   );
 }
 
+function isTargetInsideOpenPopover(
+  target: EventTarget | null,
+  popoverEl: HTMLElement | null,
+): boolean {
+  return (
+    popoverEl !== null &&
+    target instanceof Node &&
+    popoverEl.contains(target)
+  );
+}
+
 function formatMetaPatch(patch: string): string {
   return /^\d/.test(patch) ? `v${patch}` : patch;
 }
@@ -238,12 +249,19 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
 
   const [query, setQuery] = useState('');
   const [isSheetOpen, setIsSheetOpen] = useState(false);
+  const [openPopover, setOpenPopover] = useState<'pool' | 'settings' | null>(
+    null,
+  );
   const [poolImportError, setPoolImportError] =
     useState<PoolImportError | null>(null);
   const [poolImportStatus, setPoolImportStatus] = useState<string | null>(null);
   const [pendingPoolImport, setPendingPoolImport] =
     useState<PendingPoolImport | null>(null);
   const pickerInputRef = useRef<HTMLInputElement | null>(null);
+  const poolDetailsRef = useRef<HTMLDetailsElement | null>(null);
+  const poolSummaryRef = useRef<HTMLElement | null>(null);
+  const settingsDetailsRef = useRef<HTMLDetailsElement | null>(null);
+  const settingsSummaryRef = useRef<HTMLElement | null>(null);
   const heroPoolRef = useRef<HeroPoolMap>(heroPool);
   const isMobile = useIsMobileViewport();
   const [prevIsMobile, setPrevIsMobile] = useState(isMobile);
@@ -256,6 +274,7 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
   const isLocked = phase === 'locked';
   const isPoolModalOpen = pendingPoolImport !== null;
   const sheetOpen = isMobile && !isLocked && !isPoolModalOpen && isSheetOpen;
+  const isOverlayOpen = sheetOpen || isPoolModalOpen;
 
   useEffect(() => {
     heroPoolRef.current = heroPool;
@@ -405,12 +424,96 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
   }, [lockBlueprint]);
 
   useEffect(() => {
+    if (openPopover === null || isOverlayOpen) {
+      return;
+    }
+
+    const handleOutsideEvent = (event: Event) => {
+      const activeDetails =
+        openPopover === 'pool'
+          ? poolDetailsRef.current
+          : settingsDetailsRef.current;
+      if (activeDetails === null) {
+        return;
+      }
+      if (event.target instanceof Node && activeDetails.contains(event.target)) {
+        return;
+      }
+      setOpenPopover(null);
+    };
+
+    document.addEventListener('pointerdown', handleOutsideEvent, true);
+    document.addEventListener('mousedown', handleOutsideEvent, true);
+    document.addEventListener('click', handleOutsideEvent, true);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsideEvent, true);
+      document.removeEventListener('mousedown', handleOutsideEvent, true);
+      document.removeEventListener('click', handleOutsideEvent, true);
+    };
+  }, [isOverlayOpen, openPopover]);
+
+  useEffect(() => {
+    if (openPopover === null || isOverlayOpen) {
+      return;
+    }
+
+    const handlePopoverEscape = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Escape' ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const summaryToFocus =
+        openPopover === 'pool'
+          ? poolSummaryRef.current
+          : settingsSummaryRef.current;
+      setOpenPopover(null);
+      summaryToFocus?.focus();
+    };
+
+    window.addEventListener('keydown', handlePopoverEscape, true);
+    return () => {
+      window.removeEventListener('keydown', handlePopoverEscape, true);
+    };
+  }, [isOverlayOpen, openPopover]);
+
+  useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (sheetOpen || isPoolModalOpen) {
         return;
       }
 
       const mod = event.ctrlKey || event.metaKey;
+      const activePopoverEl =
+        openPopover === 'pool'
+          ? poolDetailsRef.current
+          : openPopover === 'settings'
+            ? settingsDetailsRef.current
+            : null;
+      const insidePopover =
+        isTargetInsideOpenPopover(event.target, activePopoverEl) ||
+        isTargetInsideOpenPopover(document.activeElement, activePopoverEl);
+
+      if (insidePopover) {
+        if (
+          !mod &&
+          !event.altKey &&
+          event.key === '/' &&
+          !isEditableElement(event.target) &&
+          !isEditableElement(document.activeElement) &&
+          !isMobile
+        ) {
+          event.preventDefault();
+          setOpenPopover(null);
+          pickerInputRef.current?.focus();
+        }
+        return;
+      }
 
       if (mod && event.key === 'Enter') {
         if (phase === 'draft' && heroId !== null) {
@@ -440,6 +543,7 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
       if (event.key === '/') {
         if (!isMobile) {
           event.preventDefault();
+          setOpenPopover(null);
           pickerInputRef.current?.focus();
         }
         return;
@@ -471,11 +575,20 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
     isMobile,
     isPoolModalOpen,
     laneOpponentId,
+    openPopover,
     phase,
     sheetOpen,
     toggleLaneOpponent,
     undo,
   ]);
+
+  const handleTogglePoolPopover = useCallback(() => {
+    setOpenPopover((prev) => (prev === 'pool' ? null : 'pool'));
+  }, []);
+
+  const handleToggleSettingsPopover = useCallback(() => {
+    setOpenPopover((prev) => (prev === 'settings' ? null : 'settings'));
+  }, []);
 
   const pendingFeedbackHero =
     pendingFeedback !== null &&
@@ -555,19 +668,29 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
                 onReload={pwaUpdate.onReload}
               />
             )}
-            <HeroPoolPanel
-              heroes={resolvedBundle.heroes}
-              heroPool={heroPool}
-              validHeroIds={validHeroIds}
-              onSetTier={setHeroPoolTier}
-              onLoadPoolCode={handleLoadPoolCode}
-            />
-            <TelemetrySettings
-              telemetryEnabled={telemetryEnabled}
-              telemetryEntries={telemetryEntries}
-              onToggleTelemetry={setTelemetryEnabled}
-              onExportTelemetry={exportTelemetry}
-            />
+            <div className="desktop-header__popover-triggers">
+              <HeroPoolPanel
+                heroes={resolvedBundle.heroes}
+                heroPool={heroPool}
+                validHeroIds={validHeroIds}
+                onSetTier={setHeroPoolTier}
+                onLoadPoolCode={handleLoadPoolCode}
+                open={openPopover === 'pool'}
+                onToggle={handleTogglePoolPopover}
+                detailsRef={poolDetailsRef}
+                summaryRef={poolSummaryRef}
+              />
+              <TelemetrySettings
+                telemetryEnabled={telemetryEnabled}
+                telemetryEntries={telemetryEntries}
+                onToggleTelemetry={setTelemetryEnabled}
+                onExportTelemetry={exportTelemetry}
+                open={openPopover === 'settings'}
+                onToggle={handleToggleSettingsPopover}
+                detailsRef={settingsDetailsRef}
+                summaryRef={settingsSummaryRef}
+              />
+            </div>
           </div>
         </div>
       </header>
