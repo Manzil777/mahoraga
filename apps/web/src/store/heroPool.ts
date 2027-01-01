@@ -243,6 +243,10 @@ export function adjustPoolWlDelta(
       : 0;
   const nextDelta = clampWlDelta(baseDelta + delta);
 
+  if (existing !== undefined && existing.wlDelta === nextDelta) {
+    return pool;
+  }
+
   const next = clonePoolSorted(pool);
   next[heroId] = { tier, wlDelta: nextDelta };
   return clonePoolSorted(next);

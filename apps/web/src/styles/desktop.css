@@ -38,6 +38,63 @@ summary:focus-visible {
   text-align: center;
 }
 
+.match-feedback-banner {
+  background: var(--surface-elevated);
+  border-bottom: 1px solid var(--border-strong);
+  color: var(--text);
+  font-size: 0.8125rem;
+  padding: 0.45rem 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem 0.65rem;
+}
+
+.match-feedback-banner__text {
+  font-weight: 600;
+}
+
+.match-feedback-banner__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.match-feedback-btn {
+  border: 1px solid var(--border-strong);
+  border-radius: 0.4rem;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 0.22rem 0.6rem;
+  cursor: pointer;
+}
+
+.match-feedback-btn--win {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+  color: #a7f3d0;
+}
+
+.match-feedback-btn--loss {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+}
+
+.match-feedback-btn--dismiss {
+  padding: 0.22rem 0.48rem;
+  color: var(--muted);
+}
+
+.match-feedback-btn:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
 .desktop-header {
   border-bottom: 1px solid var(--border);
   padding: 0.9rem 1.25rem;

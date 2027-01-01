@@ -12,6 +12,7 @@ import { BlueprintCard } from './components/BlueprintCard.tsx';
 import { Footer } from './components/Footer.tsx';
 import { HeroPicker } from './components/HeroPicker.tsx';
 import { HeroPoolPanel } from './components/HeroPoolPanel.tsx';
+import { MatchFeedbackBanner } from './components/MatchFeedbackBanner.tsx';
 import { MobileBottomSheet } from './components/MobileBottomSheet.tsx';
 import { RoleStrip } from './components/RoleStrip.tsx';
 import { TelemetrySettings } from './components/TelemetrySettings.tsx';
@@ -132,6 +133,7 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
     activeSlot,
     canUndo,
     recentHeroIds,
+    pendingFeedback,
     heroPool,
     storageFallback,
     telemetryEnabled,
@@ -147,6 +149,8 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
     unlockDraft,
     resetDraft,
     setHeroPoolTier,
+    recordMatchFeedback,
+    dismissMatchFeedback,
     setTelemetryEnabled,
     exportTelemetry,
   } = store;
@@ -275,6 +279,12 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
     undo,
   ]);
 
+  const pendingFeedbackHero =
+    pendingFeedback !== null &&
+    Object.hasOwn(resolvedBundle.heroes, pendingFeedback.heroId)
+      ? resolvedBundle.heroes[pendingFeedback.heroId] ?? null
+      : null;
+
   return (
     <div className="app-shell">
       {isSynthetic && (
@@ -287,6 +297,14 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
         <div className="storage-banner" role="status">
           Browser storage unavailable — using in-memory state for this session.
         </div>
+      )}
+
+      {pendingFeedback !== null && pendingFeedbackHero !== null && (
+        <MatchFeedbackBanner
+          heroName={pendingFeedbackHero.name}
+          onRecordOutcome={recordMatchFeedback}
+          onDismiss={dismissMatchFeedback}
+        />
       )}
 
       <header className="desktop-header">
