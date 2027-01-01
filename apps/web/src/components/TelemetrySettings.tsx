@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { type MouseEvent, type RefObject, useMemo, useState } from 'react';
 import {
   computeTelemetrySummary,
   type TelemetryEntry,
@@ -9,6 +9,10 @@ export interface TelemetrySettingsProps {
   telemetryEntries: readonly TelemetryEntry[];
   onToggleTelemetry: (enabled: boolean) => void;
   onExportTelemetry: () => string;
+  open?: boolean;
+  onToggle?: () => void;
+  detailsRef?: RefObject<HTMLDetailsElement | null>;
+  summaryRef?: RefObject<HTMLElement | null>;
 }
 
 export function TelemetrySettings({
@@ -16,8 +20,24 @@ export function TelemetrySettings({
   telemetryEntries,
   onToggleTelemetry,
   onExportTelemetry,
+  open,
+  onToggle,
+  detailsRef,
+  summaryRef,
 }: TelemetrySettingsProps) {
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const isControlled = open !== undefined;
+  const isOpen = isControlled ? open : internalOpen;
+
+  const handleSummaryClick = (event: MouseEvent<HTMLElement>) => {
+    event.preventDefault();
+    if (isControlled) {
+      onToggle?.();
+    } else {
+      setInternalOpen((prev) => !prev);
+    }
+  };
 
   const summary = useMemo(
     () => computeTelemetrySummary(telemetryEntries),
@@ -51,8 +71,14 @@ export function TelemetrySettings({
   };
 
   return (
-    <details className="settings-disclosure">
-      <summary className="settings-disclosure__summary">Settings</summary>
+    <details ref={detailsRef} className="settings-disclosure" open={isOpen}>
+      <summary
+        ref={summaryRef}
+        className="settings-disclosure__summary"
+        onClick={handleSummaryClick}
+      >
+        Settings
+      </summary>
       <div className="settings-panel">
         <div className="settings-panel__header">
           <h2 className="settings-panel__title">Local Playtest Telemetry</h2>

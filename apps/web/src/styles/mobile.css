@@ -233,6 +233,24 @@
     padding: 0.75rem;
   }
 
+  .desktop-header__inner {
+    position: relative;
+  }
+
+  .desktop-header__actions {
+    align-items: center;
+  }
+
+  .hero-pool-disclosure,
+  .settings-disclosure {
+    position: static;
+  }
+
+  .update-pill {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
   .match-feedback-banner {
     padding: 0.5rem 0.75rem;
   }
@@ -241,15 +259,15 @@
     padding: 0.75rem;
   }
 
-  .settings-panel {
-    min-width: 0;
-    width: min(19rem, calc(100vw - 1.5rem));
-  }
-
+  .settings-panel,
   .hero-pool-panel {
+    left: 0;
+    right: 0;
+    width: auto;
     min-width: 0;
-    width: min(21rem, calc(100vw - 1.5rem));
     max-width: 100%;
+    max-height: calc(100vh - 7.5rem);
+    max-height: calc(100dvh - 7.5rem);
   }
 
   .hero-pool-counts {
