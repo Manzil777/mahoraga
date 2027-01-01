@@ -403,9 +403,7 @@ describe('Header popovers (§3.1 & §3.3)', () => {
         cancelable: true,
       });
       fireEvent(el, undoEvt);
-      if (editable) {
-        expect(undoEvt.defaultPrevented).toBe(false);
-      }
+      expect(undoEvt.defaultPrevented).toBe(!editable);
       fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
       assertDraftUnchanged();
 
@@ -433,7 +431,14 @@ describe('Header popovers (§3.1 & §3.3)', () => {
       fireEvent.keyDown(window, { key: 'l' });
       assertDraftUnchanged();
 
-      fireEvent.keyDown(el, { key: 'z', ctrlKey: true });
+      const settingsUndoEvt = new KeyboardEvent('keydown', {
+        key: 'z',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      fireEvent(el, settingsUndoEvt);
+      expect(settingsUndoEvt.defaultPrevented).toBe(true);
       fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
       assertDraftUnchanged();
 

@@ -500,17 +500,28 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
         isTargetInsideOpenPopover(document.activeElement, activePopoverEl);
 
       if (insidePopover) {
+        const editableTarget =
+          isEditableElement(event.target) ||
+          isEditableElement(document.activeElement);
         if (
           !mod &&
           !event.altKey &&
           event.key === '/' &&
-          !isEditableElement(event.target) &&
-          !isEditableElement(document.activeElement) &&
+          !editableTarget &&
           !isMobile
         ) {
           event.preventDefault();
           setOpenPopover(null);
           pickerInputRef.current?.focus();
+        } else if (
+          mod &&
+          !event.shiftKey &&
+          !event.altKey &&
+          event.key.toLowerCase() === 'z' &&
+          !editableTarget
+        ) {
+          // Prevent browser-level Undo from stealing focus back to #hero-search-input.
+          event.preventDefault();
         }
         return;
       }
