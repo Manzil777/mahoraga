@@ -1128,7 +1128,7 @@ export async function renderBlueprintPng(
   ctx.fillStyle = COLORS.muted;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.fillText(threatRules.targetPriorityLabel, PAD_X, prioritySectionTopY);
+  ctx.fillText(threatRules.targetPriorityLabel.toUpperCase(), PAD_X, prioritySectionTopY);
 
   const priorityBoxY = prioritySectionTopY + 34;
   drawRoundedPanel(

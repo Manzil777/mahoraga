@@ -534,7 +534,7 @@ describe('Slice 23 — 9:16 PNG share card', () => {
     });
 
     const bundle = createSyntheticWebBundle();
-    const { state } = createCanvasMock();
+    const { state, ctx } = createCanvasMock();
 
     const syntheticResult = await renderBlueprintPng({
       bundle,
@@ -558,7 +558,12 @@ describe('Slice 23 — 9:16 PNG share card', () => {
 
     const allSyntheticText = state.fillTexts.map((entry) => entry.text).join(' ');
     expect(allSyntheticText).toContain(SYNTHETIC_WATERMARK_TEXT);
-    expect(allSyntheticText).toContain('Target Priority');
+    const carryHeading = state.fillTexts.find((entry) => entry.text === 'TARGET PRIORITY');
+    expect(carryHeading).toBeDefined();
+    expect(carryHeading!.x + ctx.measureText(carryHeading!.text).width).toBeLessThanOrEqual(
+      PNG_WIDTH - 60,
+    );
+    expect(allSyntheticText).not.toContain('Target Priority');
     expect(allSyntheticText).toContain('1.');
     // Footer text drawn verbatim (wrapped lines joined with spaces match verbatim NFR-4 text).
     const footerSlice = state.fillTexts
@@ -582,7 +587,14 @@ describe('Slice 23 — 9:16 PNG share card', () => {
     });
     const allRealText = state.fillTexts.map((entry) => entry.text).join(' ');
     expect(allRealText).not.toContain(SYNTHETIC_WATERMARK_TEXT);
-    expect(allRealText).toContain('Priority CC / Peel Targets');
+    const tankHeading = state.fillTexts.find(
+      (entry) => entry.text === 'PRIORITY CC / PEEL TARGETS',
+    );
+    expect(tankHeading).toBeDefined();
+    expect(tankHeading!.x + ctx.measureText(tankHeading!.text).width).toBeLessThanOrEqual(
+      PNG_WIDTH - 60,
+    );
+    expect(allRealText).not.toContain('Priority CC / Peel Targets');
     expect(allRealText).toContain('v2.2.38');
   });
 
