@@ -738,4 +738,105 @@ describe('MobileBottomSheet & App mobile integration (slice 18)', () => {
     fireEvent.click(heroSlotBtn);
     expect(screen.getByRole('dialog', { name: 'Pick Your Hero' })).toBeTruthy();
   });
+
+  it('focuses the dialog container without focusing search, traps Tab/Shift+Tab inside the sheet, keeps search focus while typing, and restores focus to the trigger on close or hero pick', () => {
+    const bundle = createSyntheticWebBundle();
+    const { backing } = createMemoryStorage();
+    restoreMatchMedia = mockMatchMedia(true).restore;
+
+    render(<App bundle={bundle} storage={backing} />);
+
+    const heroSlotBtn = within(
+      document.querySelector('[data-slot-label="Your Hero"]') as HTMLElement,
+    ).getByRole('button');
+
+    // Open and verify focus is on dialog container (not search input).
+    heroSlotBtn.focus();
+    fireEvent.click(heroSlotBtn);
+    const dialog = screen.getByRole('dialog', { name: 'Pick Your Hero' });
+    expect(dialog.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement).toBe(dialog);
+    const searchInput = dialog.querySelector(
+      'input.mobile-sheet__search',
+    ) as HTMLInputElement;
+    expect(document.activeElement).not.toBe(searchInput);
+
+    // Tab wraps between close button (first) and last enabled hero tile.
+    const closeBtn = within(dialog).getByRole('button', {
+      name: 'Close hero picker',
+    });
+    const gridButtons = within(
+      within(dialog).getByRole('region', { name: 'Hero grid' }),
+    ).getAllByRole('button') as HTMLButtonElement[];
+    const lastGridBtn = gridButtons[gridButtons.length - 1]!;
+
+    const forwardFromContainer = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    fireEvent(dialog, forwardFromContainer);
+    expect(forwardFromContainer.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(closeBtn);
+
+    const shiftFromFirst = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    fireEvent(closeBtn, shiftFromFirst);
+    expect(shiftFromFirst.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(lastGridBtn);
+
+    const forwardFromLast = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    fireEvent(lastGridBtn, forwardFromLast);
+    expect(forwardFromLast.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(closeBtn);
+
+    // Typing inside search keeps focus on search across re-renders.
+    searchInput.focus();
+    fireEvent.change(searchInput, { target: { value: 'k' } });
+    expect(document.activeElement).toBe(searchInput);
+    fireEvent.change(searchInput, { target: { value: 'ka' } });
+    expect(document.activeElement).toBe(searchInput);
+
+    // Closing via close button restores focus to the triggering slot button.
+    fireEvent.click(closeBtn);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(heroSlotBtn);
+
+    // Closing via backdrop click restores focus.
+    heroSlotBtn.focus();
+    fireEvent.click(heroSlotBtn);
+    const backdrop = screen.getByRole('dialog', { name: 'Pick Your Hero' })
+      .parentElement as HTMLElement;
+    fireEvent.click(backdrop);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(heroSlotBtn);
+
+    // Closing via Escape restores focus.
+    heroSlotBtn.focus();
+    fireEvent.click(heroSlotBtn);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(heroSlotBtn);
+
+    // Picking a hero closes the sheet and restores focus to the slot button.
+    heroSlotBtn.focus();
+    fireEvent.click(heroSlotBtn);
+    const pickDialog = screen.getByRole('dialog', { name: 'Pick Your Hero' });
+    fireEvent.click(
+      within(within(pickDialog).getByRole('region', { name: 'Hero grid' })).getByRole(
+        'button',
+        { name: 'Kael-Syn' },
+      ),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(heroSlotBtn);
+  });
 });

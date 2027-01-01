@@ -215,6 +215,7 @@ test('mobile bottom sheet covers recents backfill, tabs, badges, search, and clo
   await search.fill('x'.repeat(80));
   await expect(page.locator('.mobile-sheet__empty')).toBeVisible();
   await assertNoHorizontalOverflow(page, 'long query empty state');
+  await assertMinTapTargets(page, 'long query empty state');
   await search.fill('');
 
   // Close via × button.

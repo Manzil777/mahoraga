@@ -1,5 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DataBundle, HeroId, Role } from '@mahoraga/data/types';
+import type {
+  DataBundle,
+  HeroId,
+  HeroPoolTier,
+  Role,
+} from '@mahoraga/data/types';
+import {
+  adjustPoolWlDelta,
+  readHeroPool,
+  sanitizeHeroPool,
+  setPoolTier,
+  WL_DELTA_STEP,
+  writeHeroPool,
+  type HeroPoolMap,
+} from './heroPool.ts';
 import {
   createSafeStorage,
   LAST_MATCH_KEY,
@@ -10,6 +24,7 @@ import {
 } from './storage.ts';
 import {
   exportTelemetryJson,
+  markLatestTelemetryLockExportedPng,
   readTelemetryEnabled,
   readTelemetryEntries,
   recordTelemetryLock,
@@ -31,6 +46,10 @@ export type EnemySlots = readonly [
   HeroId | null,
   HeroId | null,
 ];
+
+export type MatchOutcome = 'win' | 'loss';
+
+export const MATCH_FEEDBACK_TTL_MS = 2 * 60 * 60 * 1000;
 
 export interface LastMatchRecord {
   heroId: HeroId;
@@ -66,6 +85,8 @@ interface StoreState {
   undoCount: number;
   recentHeroIds: HeroId[];
   lastMatch: LastMatchRecord | null;
+  pendingFeedback: LastMatchRecord | null;
+  heroPool: HeroPoolMap;
   storageFallback: boolean;
   telemetryEnabled: boolean;
   telemetryEntries: TelemetryEntry[];
@@ -86,6 +107,8 @@ export interface DraftStore {
   undoCount: number;
   recentHeroIds: HeroId[];
   lastMatch: LastMatchRecord | null;
+  pendingFeedback: LastMatchRecord | null;
+  heroPool: HeroPoolMap;
   storageFallback: boolean;
   telemetryEnabled: boolean;
   telemetryEntries: TelemetryEntry[];
@@ -102,7 +125,13 @@ export interface DraftStore {
   lockBlueprint: () => boolean;
   unlockDraft: () => void;
   resetDraft: () => void;
+  setHeroPoolTier: (heroId: HeroId, tier: HeroPoolTier | null) => void;
+  replaceHeroPool: (nextPool: HeroPoolMap) => void;
+  adjustHeroPoolWlDelta: (heroId: HeroId, delta: number) => void;
+  recordMatchFeedback: (outcome: MatchOutcome) => boolean;
+  dismissMatchFeedback: () => void;
   setTelemetryEnabled: (enabled: boolean) => void;
+  markExportedPng: () => boolean;
   exportTelemetry: () => string;
 }
 
@@ -139,6 +168,27 @@ function compareIds(a: string, b: string): number {
 
 function isRole(value: unknown): value is Role {
   return typeof value === 'string' && VALID_ROLES.has(value);
+}
+
+export function isMatchFeedbackActive(
+  lastMatch: LastMatchRecord | null,
+  nowMs: number,
+  heroes: DataBundle['heroes'],
+): lastMatch is LastMatchRecord {
+  if (
+    lastMatch === null ||
+    typeof lastMatch.heroId !== 'string' ||
+    FORBIDDEN_IDS.has(lastMatch.heroId) ||
+    !Object.hasOwn(heroes, lastMatch.heroId) ||
+    !Number.isFinite(nowMs) ||
+    typeof lastMatch.lockedAtMs !== 'number' ||
+    !Number.isFinite(lastMatch.lockedAtMs) ||
+    lastMatch.lockedAtMs < 0
+  ) {
+    return false;
+  }
+  const ageMs = nowMs - lastMatch.lockedAtMs;
+  return ageMs >= 0 && ageMs < MATCH_FEEDBACK_TTL_MS;
 }
 
 function readLastMatch(storage: SafeStorage): LastMatchRecord | null {
@@ -325,11 +375,25 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
   const { bundle, initialRole = 'gold', storage: storageBacking } = options;
   const now = options.now ?? defaultNow;
 
+  const validHeroIds = useMemo(
+    () => new Set<HeroId>(Object.keys(bundle.heroes)),
+    [bundle.heroes],
+  );
+
   const [initial] = useState<{ storage: SafeStorage; state: StoreState }>(
     () => {
       const storage = createSafeStorage(storageBacking);
+      const initialValidHeroIds = new Set<HeroId>(Object.keys(bundle.heroes));
       const recentHeroIds = readRecentHeroes(storage);
       const lastMatch = readLastMatch(storage);
+      const pendingFeedback = isMatchFeedbackActive(
+        lastMatch,
+        now(),
+        bundle.heroes,
+      )
+        ? lastMatch
+        : null;
+      const heroPool = readHeroPool(storage, initialValidHeroIds);
       const telemetryEnabled = readTelemetryEnabled(storage);
       const telemetryEntries = readTelemetryEntries(storage);
       return {
@@ -343,6 +407,8 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
           undoCount: 0,
           recentHeroIds,
           lastMatch,
+          pendingFeedback,
+          heroPool,
           storageFallback: storage.isFallback(),
           telemetryEnabled,
           telemetryEntries,
@@ -355,6 +421,11 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
   const [state, setState] = useState<StoreState>(initial.state);
   const stateRef = useRef<StoreState>(initial.state);
   const draftStartedAtRef = useRef<number | null>(null);
+  const nowRef = useRef<() => number>(now);
+
+  useEffect(() => {
+    nowRef.current = now;
+  }, [now]);
 
   useEffect(() => {
     if (draftStartedAtRef.current === null) {
@@ -366,6 +437,36 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     stateRef.current = next;
     setState(next);
   }, []);
+
+  const pendingLockedAtMs = state.pendingFeedback?.lockedAtMs ?? null;
+  useEffect(() => {
+    if (pendingLockedAtMs === null) {
+      return;
+    }
+    const remainingMs = Math.max(
+      0,
+      MATCH_FEEDBACK_TTL_MS - (nowRef.current() - pendingLockedAtMs),
+    );
+    const timer = setTimeout(() => {
+      const current = stateRef.current;
+      if (
+        current.pendingFeedback !== null &&
+        !isMatchFeedbackActive(
+          current.pendingFeedback,
+          nowRef.current(),
+          bundle.heroes,
+        )
+      ) {
+        commit({
+          ...current,
+          pendingFeedback: null,
+        });
+      }
+    }, remainingMs);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [bundle.heroes, commit, pendingLockedAtMs]);
 
   const setRole = useCallback(
     (role: Role) => {
@@ -596,6 +697,7 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
       phase: 'locked',
       hasRecordedLock: true,
       lastMatch: nextLastMatch,
+      pendingFeedback: null,
       telemetryEntries: nextTelemetryEntries,
       storageFallback: storage.isFallback(),
     });
@@ -627,6 +729,116 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     });
   }, [commit, initialRole, now]);
 
+  const setHeroPoolTier = useCallback(
+    (heroId: HeroId, tier: HeroPoolTier | null) => {
+      const current = stateRef.current;
+      const nextPool = setPoolTier(current.heroPool, heroId, tier, validHeroIds);
+      if (nextPool === current.heroPool) {
+        return;
+      }
+      writeHeroPool(storage, nextPool);
+      commit({
+        ...current,
+        heroPool: nextPool,
+        storageFallback: storage.isFallback(),
+      });
+    },
+    [commit, storage, validHeroIds],
+  );
+
+  const replaceHeroPool = useCallback(
+    (nextPool: HeroPoolMap) => {
+      const sanitized = sanitizeHeroPool(
+        { version: 1, entries: nextPool },
+        validHeroIds,
+      );
+      const current = stateRef.current;
+      writeHeroPool(storage, sanitized);
+      commit({
+        ...current,
+        heroPool: sanitized,
+        storageFallback: storage.isFallback(),
+      });
+    },
+    [commit, storage, validHeroIds],
+  );
+
+  const adjustHeroPoolWlDelta = useCallback(
+    (heroId: HeroId, delta: number) => {
+      const current = stateRef.current;
+      const nextPool = adjustPoolWlDelta(
+        current.heroPool,
+        heroId,
+        delta,
+        validHeroIds,
+      );
+      if (nextPool === current.heroPool) {
+        return;
+      }
+      writeHeroPool(storage, nextPool);
+      commit({
+        ...current,
+        heroPool: nextPool,
+        storageFallback: storage.isFallback(),
+      });
+    },
+    [commit, storage, validHeroIds],
+  );
+
+  const recordMatchFeedback = useCallback(
+    (outcome: MatchOutcome): boolean => {
+      const current = stateRef.current;
+      const pending = current.pendingFeedback;
+      if (
+        pending === null ||
+        !isMatchFeedbackActive(pending, now(), bundle.heroes)
+      ) {
+        if (pending !== null) {
+          commit({
+            ...current,
+            pendingFeedback: null,
+          });
+        }
+        return false;
+      }
+
+      const delta = outcome === 'win' ? WL_DELTA_STEP : -WL_DELTA_STEP;
+      const nextPool = adjustPoolWlDelta(
+        current.heroPool,
+        pending.heroId,
+        delta,
+        validHeroIds,
+      );
+      if (nextPool !== current.heroPool) {
+        writeHeroPool(storage, nextPool);
+      }
+      storage.removeItem(LAST_MATCH_KEY);
+      commit({
+        ...current,
+        heroPool: nextPool,
+        lastMatch: null,
+        pendingFeedback: null,
+        storageFallback: storage.isFallback(),
+      });
+      return true;
+    },
+    [bundle.heroes, commit, now, storage, validHeroIds],
+  );
+
+  const dismissMatchFeedback = useCallback(() => {
+    const current = stateRef.current;
+    if (current.pendingFeedback === null && current.lastMatch === null) {
+      return;
+    }
+    storage.removeItem(LAST_MATCH_KEY);
+    commit({
+      ...current,
+      lastMatch: null,
+      pendingFeedback: null,
+      storageFallback: storage.isFallback(),
+    });
+  }, [commit, storage]);
+
   const setTelemetryEnabled = useCallback(
     (enabled: boolean) => {
       const current = stateRef.current;
@@ -639,6 +851,33 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     },
     [commit, storage],
   );
+
+  const markExportedPng = useCallback((): boolean => {
+    const current = stateRef.current;
+    if (
+      current.phase !== 'locked' ||
+      !current.hasRecordedLock ||
+      !current.telemetryEnabled
+    ) {
+      return false;
+    }
+
+    const latestBefore = current.telemetryEntries[current.telemetryEntries.length - 1];
+    const nextTelemetryEntries = markLatestTelemetryLockExportedPng(storage);
+    const latestAfter = nextTelemetryEntries[nextTelemetryEntries.length - 1];
+    const changed =
+      latestBefore !== undefined &&
+      latestAfter !== undefined &&
+      !latestBefore.exportedPng &&
+      latestAfter.exportedPng;
+
+    commit({
+      ...current,
+      telemetryEntries: nextTelemetryEntries,
+      storageFallback: storage.isFallback(),
+    });
+    return changed;
+  }, [commit, storage]);
 
   const exportTelemetry = useCallback((): string => {
     return exportTelemetryJson(stateRef.current.telemetryEntries);
@@ -675,6 +914,8 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     undoCount: state.undoCount,
     recentHeroIds: state.recentHeroIds,
     lastMatch: state.lastMatch,
+    pendingFeedback: state.pendingFeedback,
+    heroPool: state.heroPool,
     storageFallback: state.storageFallback,
     telemetryEnabled: state.telemetryEnabled,
     telemetryEntries: state.telemetryEntries,
@@ -688,7 +929,13 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     lockBlueprint,
     unlockDraft,
     resetDraft,
+    setHeroPoolTier,
+    replaceHeroPool,
+    adjustHeroPoolWlDelta,
+    recordMatchFeedback,
+    dismissMatchFeedback,
     setTelemetryEnabled,
+    markExportedPng,
     exportTelemetry,
   };
 }

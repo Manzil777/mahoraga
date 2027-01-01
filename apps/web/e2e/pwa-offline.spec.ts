@@ -273,8 +273,14 @@ test('service worker update mid-draft waits for Reload click before activating',
   const previewHandle = await createTempDistPreview();
   try {
     const pageErrors: string[] = [];
+    const failedRequests: string[] = [];
     page.on('pageerror', (error) => {
       pageErrors.push(error.message);
+    });
+    page.on('requestfailed', (request) => {
+      failedRequests.push(
+        `${request.url()} (${request.failure()?.errorText ?? 'unknown failure'})`,
+      );
     });
 
     await loadAndTakeControl(page, previewHandle.origin);
@@ -382,6 +388,7 @@ test('service worker update mid-draft waits for Reload click before activating',
     expect(await servedSwResponse.text()).toContain(bumpMarker);
 
     expect(pageErrors).toEqual([]);
+    expect(failedRequests).toEqual([]);
   } finally {
     await previewHandle.cleanup();
   }

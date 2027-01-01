@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { DataBundle, HeroEntry, HeroId, Role } from '@mahoraga/data/types';
 import { renderHeroBadgeSvg } from '../graphics/svgBadges.ts';
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap.ts';
 import {
   HERO_CLASS_TABS,
   type HeroClassTab,
@@ -152,8 +153,16 @@ export function MobileBottomSheet({
 }: MobileBottomSheetProps) {
   const [query, setQuery] = useState('');
   const [activeTab, setActiveTab] = useState<HeroClassTab>('all');
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const activeSlotLabel = formatSlotLabel(activeSlot);
   const trimmedQuery = query.trim();
+
+  useModalFocusTrap({
+    containerRef: dialogRef,
+    active: true,
+    initialFocus: 'container',
+    onEscape: onClose,
+  });
 
   const pickedHeroIds = useMemo(
     () => collectPickedHeroIds(heroId, enemies),
@@ -203,19 +212,6 @@ export function MobileBottomSheet({
     }).map((result) => result.hero);
   }, [bundle.heroes, activeTab, trimmedQuery, query, role, pickedHeroIds, activeSlot.kind]);
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [onClose]);
-
   const handlePickHero = (targetHeroId: HeroId) => {
     if (disabled || pickedHeroIds.has(targetHeroId)) {
       return;
@@ -235,10 +231,12 @@ export function MobileBottomSheet({
       }}
     >
       <div
+        ref={dialogRef}
         className="mobile-sheet"
         role="dialog"
         aria-modal="true"
         aria-label={`Pick ${activeSlotLabel}`}
+        tabIndex={-1}
       >
         <div className="mobile-sheet__header">
           <h2 className="mobile-sheet__title">Pick {activeSlotLabel}</h2>

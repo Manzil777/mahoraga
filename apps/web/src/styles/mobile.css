@@ -233,13 +233,54 @@
     padding: 0.75rem;
   }
 
+  .desktop-header__inner {
+    position: relative;
+  }
+
+  .desktop-header__actions {
+    align-items: center;
+  }
+
+  .hero-pool-disclosure,
+  .settings-disclosure {
+    position: static;
+  }
+
+  .update-pill {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .match-feedback-banner {
+    padding: 0.5rem 0.75rem;
+  }
+
   .desktop-grid {
     padding: 0.75rem;
   }
 
-  .settings-panel {
+  .settings-panel,
+  .hero-pool-panel {
+    left: 0;
+    right: 0;
+    width: auto;
     min-width: 0;
-    width: min(19rem, calc(100vw - 1.5rem));
+    max-width: 100%;
+    max-height: calc(100vh - 16rem);
+    max-height: calc(100dvh - 16rem);
+  }
+
+  .hero-pool-counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pool-modal__stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pool-share__load-row {
+    flex-direction: column;
+    align-items: stretch;
   }
 
   .role-btn,
@@ -247,8 +288,18 @@
   .lane-toggle,
   .primary-btn,
   .secondary-btn,
+  .png-export-btn,
   .update-pill__btn,
+  .match-feedback-btn,
+  .pool-import-banner__dismiss,
+  .pool-share__copy-btn,
+  .pool-share__apply-btn,
+  .pool-share__input,
+  .pool-modal__btn,
   .settings-disclosure__summary,
+  .hero-pool-disclosure__summary,
+  .hero-pool-select,
+  .hero-pool-clear,
   .mobile-sheet__close,
   .mobile-sheet__search,
   .class-tab,
@@ -256,6 +307,13 @@
   .hero-grid-tile {
     min-width: 44px;
     min-height: 44px;
+  }
+
+  .match-feedback-btn,
+  .pool-import-banner__dismiss {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .slot-chip__clear {
@@ -268,7 +326,8 @@
     justify-content: center;
   }
 
-  .settings-disclosure__summary {
+  .settings-disclosure__summary,
+  .hero-pool-disclosure__summary {
     display: inline-flex;
     align-items: center;
     justify-content: center;
