@@ -734,6 +734,9 @@ export function BlueprintCard({
                           {slot.reason ?? 'Override'}
                         </span>
                       )}
+                      {slot.modifier === null && !slot.overridden && (
+                        <span className="slot-badge slot-badge--boot">Boots</span>
+                      )}
                     </>
                   ) : slot.origin === 'core' ? (
                     <span className="slot-badge slot-badge--core">Core</span>
