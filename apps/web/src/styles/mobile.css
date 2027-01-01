@@ -242,6 +242,16 @@
     width: min(19rem, calc(100vw - 1.5rem));
   }
 
+  .hero-pool-panel {
+    min-width: 0;
+    width: min(21rem, calc(100vw - 1.5rem));
+    max-width: 100%;
+  }
+
+  .hero-pool-counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .role-btn,
   .slot-chip__select,
   .lane-toggle,
@@ -249,6 +259,9 @@
   .secondary-btn,
   .update-pill__btn,
   .settings-disclosure__summary,
+  .hero-pool-disclosure__summary,
+  .hero-pool-select,
+  .hero-pool-clear,
   .mobile-sheet__close,
   .mobile-sheet__search,
   .class-tab,
@@ -268,7 +281,8 @@
     justify-content: center;
   }
 
-  .settings-disclosure__summary {
+  .settings-disclosure__summary,
+  .hero-pool-disclosure__summary {
     display: inline-flex;
     align-items: center;
     justify-content: center;

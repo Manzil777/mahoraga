@@ -11,6 +11,7 @@ import { ARCHETYPES } from '@mahoraga/engine';
 import { BlueprintCard } from './components/BlueprintCard.tsx';
 import { Footer } from './components/Footer.tsx';
 import { HeroPicker } from './components/HeroPicker.tsx';
+import { HeroPoolPanel } from './components/HeroPoolPanel.tsx';
 import { MobileBottomSheet } from './components/MobileBottomSheet.tsx';
 import { RoleStrip } from './components/RoleStrip.tsx';
 import { TelemetrySettings } from './components/TelemetrySettings.tsx';
@@ -131,6 +132,7 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
     activeSlot,
     canUndo,
     recentHeroIds,
+    heroPool,
     storageFallback,
     telemetryEnabled,
     telemetryEntries,
@@ -144,6 +146,7 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
     lockBlueprint,
     unlockDraft,
     resetDraft,
+    setHeroPoolTier,
     setTelemetryEnabled,
     exportTelemetry,
   } = store;
@@ -305,6 +308,11 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
                 onReload={pwaUpdate.onReload}
               />
             )}
+            <HeroPoolPanel
+              heroes={resolvedBundle.heroes}
+              heroPool={heroPool}
+              onSetTier={setHeroPoolTier}
+            />
             <TelemetrySettings
               telemetryEnabled={telemetryEnabled}
               telemetryEntries={telemetryEntries}
@@ -332,6 +340,7 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
             laneOpponentId={laneOpponentId}
             laneOpponentSource={laneOpponentSource}
             query={query}
+            heroPool={heroPool}
             onQueryChange={setQuery}
             onSelectSlot={handleSelectSlot}
             onSelectHero={handleSelectHero}

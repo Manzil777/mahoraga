@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DataBundle, HeroId, Role } from '@mahoraga/data/types';
+import type {
+  DataBundle,
+  HeroId,
+  HeroPoolTier,
+  Role,
+} from '@mahoraga/data/types';
+import {
+  adjustPoolWlDelta,
+  readHeroPool,
+  setPoolTier,
+  writeHeroPool,
+  type HeroPoolMap,
+} from './heroPool.ts';
 import {
   createSafeStorage,
   LAST_MATCH_KEY,
@@ -66,6 +78,7 @@ interface StoreState {
   undoCount: number;
   recentHeroIds: HeroId[];
   lastMatch: LastMatchRecord | null;
+  heroPool: HeroPoolMap;
   storageFallback: boolean;
   telemetryEnabled: boolean;
   telemetryEntries: TelemetryEntry[];
@@ -86,6 +99,7 @@ export interface DraftStore {
   undoCount: number;
   recentHeroIds: HeroId[];
   lastMatch: LastMatchRecord | null;
+  heroPool: HeroPoolMap;
   storageFallback: boolean;
   telemetryEnabled: boolean;
   telemetryEntries: TelemetryEntry[];
@@ -102,6 +116,8 @@ export interface DraftStore {
   lockBlueprint: () => boolean;
   unlockDraft: () => void;
   resetDraft: () => void;
+  setHeroPoolTier: (heroId: HeroId, tier: HeroPoolTier | null) => void;
+  adjustHeroPoolWlDelta: (heroId: HeroId, delta: number) => void;
   setTelemetryEnabled: (enabled: boolean) => void;
   exportTelemetry: () => string;
 }
@@ -325,11 +341,18 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
   const { bundle, initialRole = 'gold', storage: storageBacking } = options;
   const now = options.now ?? defaultNow;
 
+  const validHeroIds = useMemo(
+    () => new Set<HeroId>(Object.keys(bundle.heroes)),
+    [bundle.heroes],
+  );
+
   const [initial] = useState<{ storage: SafeStorage; state: StoreState }>(
     () => {
       const storage = createSafeStorage(storageBacking);
+      const initialValidHeroIds = new Set<HeroId>(Object.keys(bundle.heroes));
       const recentHeroIds = readRecentHeroes(storage);
       const lastMatch = readLastMatch(storage);
+      const heroPool = readHeroPool(storage, initialValidHeroIds);
       const telemetryEnabled = readTelemetryEnabled(storage);
       const telemetryEntries = readTelemetryEntries(storage);
       return {
@@ -343,6 +366,7 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
           undoCount: 0,
           recentHeroIds,
           lastMatch,
+          heroPool,
           storageFallback: storage.isFallback(),
           telemetryEnabled,
           telemetryEntries,
@@ -627,6 +651,45 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     });
   }, [commit, initialRole, now]);
 
+  const setHeroPoolTier = useCallback(
+    (heroId: HeroId, tier: HeroPoolTier | null) => {
+      const current = stateRef.current;
+      const nextPool = setPoolTier(current.heroPool, heroId, tier, validHeroIds);
+      if (nextPool === current.heroPool) {
+        return;
+      }
+      writeHeroPool(storage, nextPool);
+      commit({
+        ...current,
+        heroPool: nextPool,
+        storageFallback: storage.isFallback(),
+      });
+    },
+    [commit, storage, validHeroIds],
+  );
+
+  const adjustHeroPoolWlDelta = useCallback(
+    (heroId: HeroId, delta: number) => {
+      const current = stateRef.current;
+      const nextPool = adjustPoolWlDelta(
+        current.heroPool,
+        heroId,
+        delta,
+        validHeroIds,
+      );
+      if (nextPool === current.heroPool) {
+        return;
+      }
+      writeHeroPool(storage, nextPool);
+      commit({
+        ...current,
+        heroPool: nextPool,
+        storageFallback: storage.isFallback(),
+      });
+    },
+    [commit, storage, validHeroIds],
+  );
+
   const setTelemetryEnabled = useCallback(
     (enabled: boolean) => {
       const current = stateRef.current;
@@ -675,6 +738,7 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     undoCount: state.undoCount,
     recentHeroIds: state.recentHeroIds,
     lastMatch: state.lastMatch,
+    heroPool: state.heroPool,
     storageFallback: state.storageFallback,
     telemetryEnabled: state.telemetryEnabled,
     telemetryEntries: state.telemetryEntries,
@@ -688,6 +752,8 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     lockBlueprint,
     unlockDraft,
     resetDraft,
+    setHeroPoolTier,
+    adjustHeroPoolWlDelta,
     setTelemetryEnabled,
     exportTelemetry,
   };

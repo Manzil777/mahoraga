@@ -890,3 +890,223 @@ kbd {
   margin: 0 auto;
   max-width: 72rem;
 }
+
+.hero-pool-disclosure {
+  position: relative;
+}
+
+.hero-pool-disclosure__summary {
+  list-style: none;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 0.5rem;
+  padding: 0.38rem 0.75rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.hero-pool-disclosure__summary::-webkit-details-marker {
+  display: none;
+}
+
+.hero-pool-panel {
+  margin-top: 0.5rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  min-width: 21rem;
+  max-width: 26rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.hero-pool-panel__title {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.hero-pool-panel__hint {
+  margin: 0.2rem 0 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.hero-pool-counts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.hero-pool-count {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.4rem 0.45rem;
+  background: var(--bg);
+}
+
+.hero-pool-count dt {
+  font-size: 0.65rem;
+  color: var(--muted);
+}
+
+.hero-pool-count dd {
+  margin: 0.12rem 0 0;
+  font-size: 0.875rem;
+  font-weight: 700;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+.hero-pool-count--main {
+  border-color: var(--ok);
+}
+
+.hero-pool-count--comfort {
+  border-color: var(--accent);
+}
+
+.hero-pool-count--unfamiliar {
+  border-color: var(--warn-border);
+}
+
+.hero-pool-count--muted {
+  border-color: var(--border-strong);
+}
+
+.hero-pool-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 18rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.hero-pool-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.6rem;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--bg);
+}
+
+.hero-pool-row__info {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  flex: 1 1 7rem;
+}
+
+.hero-pool-row__name {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hero-pool-row__controls {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.hero-pool-select {
+  font-family: inherit;
+  border: 1px solid var(--border-strong);
+  border-radius: 0.4rem;
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-size: 0.75rem;
+  padding: 0.25rem 0.45rem;
+}
+
+.hero-pool-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.hero-pool-clear {
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 0.4rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.24rem 0.5rem;
+  cursor: pointer;
+}
+
+.hero-pool-clear:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.pool-chip {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.625rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 0.12rem 0.38rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+}
+
+.pool-chip--main {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+  color: #a7f3d0;
+}
+
+.pool-chip--comfort {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: #bae6fd;
+}
+
+.pool-chip--unfamiliar {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.pool-chip--muted {
+  border-color: var(--border-strong);
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--muted);
+}
+
+.pool-delta {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  padding: 0.08rem 0.35rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+}
+
+.pool-delta--pos {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+  color: #a7f3d0;
+}
+
+.pool-delta--neg {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.12);
+  color: #fca5a5;
+}
