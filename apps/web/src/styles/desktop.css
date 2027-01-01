@@ -690,6 +690,51 @@ kbd {
 
 .blueprint-header__actions {
   display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.png-export-status {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--ok);
+  overflow-wrap: anywhere;
+}
+
+.png-export-status--error {
+  color: #fca5a5;
+}
+
+.png-export-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.85rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 0.75rem;
+  background: var(--bg);
+}
+
+.png-export-preview__img {
+  display: block;
+  width: min(100%, 270px);
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.png-export-preview__caption {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+  text-align: center;
+}
+
+.png-export-preview__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 0.45rem;
 }
 

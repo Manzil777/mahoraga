@@ -232,6 +232,7 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
     recordMatchFeedback,
     dismissMatchFeedback,
     setTelemetryEnabled,
+    markExportedPng,
     exportTelemetry,
   } = store;
 
@@ -640,6 +641,7 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
               phase={phase}
               onUnlockDraft={unlockDraft}
               onResetDraft={handleResetDraft}
+              onExportedPng={markExportedPng}
             />
           ) : (
             <section

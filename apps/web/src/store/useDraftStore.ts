@@ -24,6 +24,7 @@ import {
 } from './storage.ts';
 import {
   exportTelemetryJson,
+  markLatestTelemetryLockExportedPng,
   readTelemetryEnabled,
   readTelemetryEntries,
   recordTelemetryLock,
@@ -130,6 +131,7 @@ export interface DraftStore {
   recordMatchFeedback: (outcome: MatchOutcome) => boolean;
   dismissMatchFeedback: () => void;
   setTelemetryEnabled: (enabled: boolean) => void;
+  markExportedPng: () => boolean;
   exportTelemetry: () => string;
 }
 
@@ -850,6 +852,33 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     [commit, storage],
   );
 
+  const markExportedPng = useCallback((): boolean => {
+    const current = stateRef.current;
+    if (
+      current.phase !== 'locked' ||
+      !current.hasRecordedLock ||
+      !current.telemetryEnabled
+    ) {
+      return false;
+    }
+
+    const latestBefore = current.telemetryEntries[current.telemetryEntries.length - 1];
+    const nextTelemetryEntries = markLatestTelemetryLockExportedPng(storage);
+    const latestAfter = nextTelemetryEntries[nextTelemetryEntries.length - 1];
+    const changed =
+      latestBefore !== undefined &&
+      latestAfter !== undefined &&
+      !latestBefore.exportedPng &&
+      latestAfter.exportedPng;
+
+    commit({
+      ...current,
+      telemetryEntries: nextTelemetryEntries,
+      storageFallback: storage.isFallback(),
+    });
+    return changed;
+  }, [commit, storage]);
+
   const exportTelemetry = useCallback((): string => {
     return exportTelemetryJson(stateRef.current.telemetryEntries);
   }, []);
@@ -906,6 +935,7 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     recordMatchFeedback,
     dismissMatchFeedback,
     setTelemetryEnabled,
+    markExportedPng,
     exportTelemetry,
   };
 }
