@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DataBundle,
   EmblemTalent,
@@ -7,6 +7,7 @@ import type {
   Role,
 } from '@mahoraga/data/types';
 import { generateThreatRules, mutateBuild } from '@mahoraga/engine';
+import { isSyntheticBundle } from '../data/loadDataBundle.ts';
 import {
   renderArchetypeBadgeSvg,
   renderDamageClassBadgeSvg,
@@ -27,6 +28,53 @@ export interface BlueprintCardProps {
   phase: DraftPhase;
   onUnlockDraft?: () => void;
   onResetDraft?: () => void;
+  onExportedPng?: () => boolean | void;
+}
+
+type ExportState =
+  | { kind: 'idle'; forKey: string }
+  | { kind: 'preparing'; forKey: string }
+  | {
+      kind: 'ready';
+      forKey: string;
+      file: File;
+      fileName: string;
+      previewUrl: string | null;
+      createDataUrl: () => string;
+      title: string;
+    }
+  | {
+      kind: 'fallback';
+      forKey: string;
+      file: File | null;
+      blob: Blob;
+      fileName: string;
+      previewSrc: string;
+      message: string;
+    }
+  | { kind: 'saved'; forKey: string; message: string }
+  | { kind: 'error'; forKey: string; message: string };
+
+function supportsFileShare(file: File): boolean {
+  if (
+    typeof navigator === 'undefined' ||
+    typeof navigator.share !== 'function' ||
+    typeof navigator.canShare !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    return navigator.canShare({ files: [file] });
+  } catch {
+    return false;
+  }
+}
+
+function getErrorName(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'name' in error) {
+    return String((error as { name?: unknown }).name);
+  }
+  return '';
 }
 
 function getOwn<T>(record: Record<string, T>, key: string | undefined): T | undefined {
@@ -125,8 +173,101 @@ export function BlueprintCard({
   phase,
   onUnlockDraft,
   onResetDraft,
+  onExportedPng,
 }: BlueprintCardProps) {
   const hero = getOwn(bundle.heroes, heroId);
+  const isSynthetic = isSyntheticBundle(bundle);
+  const blueprintKey = `${phase}|${heroId}|${role}|${enemyIds.join(',')}|${laneOpponentId ?? ''}`;
+
+  const [exportState, setExportState] = useState<ExportState>({
+    kind: 'idle',
+    forKey: blueprintKey,
+  });
+  const activeUrlRef = useRef<string | null>(null);
+  const downloadTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map(),
+  );
+  const generationRef = useRef(0);
+
+  const revokeUrlNow = (url: string | null) => {
+    if (url === null) {
+      return;
+    }
+    const timer = downloadTimersRef.current.get(url);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      downloadTimersRef.current.delete(url);
+    }
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  const revokeActiveUrl = () => {
+    const currentUrl = activeUrlRef.current;
+    activeUrlRef.current = null;
+    revokeUrlNow(currentUrl);
+  };
+
+  useEffect(() => {
+    const timers = downloadTimersRef.current;
+    return () => {
+      generationRef.current += 1;
+      const currentUrl = activeUrlRef.current;
+      activeUrlRef.current = null;
+      if (
+        currentUrl !== null &&
+        typeof URL !== 'undefined' &&
+        typeof URL.revokeObjectURL === 'function'
+      ) {
+        URL.revokeObjectURL(currentUrl);
+      }
+      for (const [url, timer] of timers.entries()) {
+        clearTimeout(timer);
+        if (
+          typeof URL !== 'undefined' &&
+          typeof URL.revokeObjectURL === 'function'
+        ) {
+          URL.revokeObjectURL(url);
+        }
+      }
+      timers.clear();
+    };
+  }, [blueprintKey]);
+
+  const activeExportState: ExportState =
+    exportState.forKey === blueprintKey
+      ? exportState
+      : { kind: 'idle', forKey: blueprintKey };
+
+  const triggerBlobDownload = (blob: Blob, fileName: string): boolean => {
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return false;
+    }
+    let url: string;
+    try {
+      url = URL.createObjectURL(blob);
+    } catch {
+      return false;
+    }
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    try {
+      link.click();
+    } finally {
+      link.remove();
+    }
+    const timer = setTimeout(() => {
+      downloadTimersRef.current.delete(url);
+      if (typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(url);
+      }
+    }, 1000);
+    downloadTimersRef.current.set(url, timer);
+    return true;
+  };
 
   const computed = useMemo(() => {
     if (!hero) {
@@ -218,6 +359,190 @@ export function BlueprintCard({
     (log) => log.severity === 'waived',
   ).length;
 
+  const handlePreparePng = async () => {
+    const runId = generationRef.current + 1;
+    generationRef.current = runId;
+    const forKey = blueprintKey;
+    revokeActiveUrl();
+    setExportState({ kind: 'preparing', forKey });
+
+    try {
+      const { renderBlueprintPng } = await import('../export/renderPng.ts');
+      const rendered = await renderBlueprintPng({
+        bundle,
+        heroId: hero.id,
+        role,
+        enemyIds,
+        laneOpponentId,
+        laneOpponentSource,
+        isSynthetic,
+        build,
+        threatRules,
+      });
+
+      if (generationRef.current !== runId) {
+        return;
+      }
+
+      const file =
+        typeof File === 'function'
+          ? new File([rendered.blob], rendered.fileName, { type: 'image/png' })
+          : null;
+
+      if (file !== null && supportsFileShare(file)) {
+        let previewUrl: string | null = null;
+        if (
+          typeof URL !== 'undefined' &&
+          typeof URL.createObjectURL === 'function'
+        ) {
+          try {
+            previewUrl = URL.createObjectURL(rendered.blob);
+            activeUrlRef.current = previewUrl;
+          } catch {
+            previewUrl = null;
+          }
+        }
+        setExportState({
+          kind: 'ready',
+          forKey,
+          file,
+          fileName: rendered.fileName,
+          previewUrl,
+          createDataUrl: rendered.createDataUrl,
+          title: `${hero.name} — Mahoraga Blueprint`,
+        });
+        return;
+      }
+
+      if (triggerBlobDownload(rendered.blob, rendered.fileName)) {
+        onExportedPng?.();
+        setExportState({
+          kind: 'saved',
+          forKey,
+          message: `Saved ${rendered.fileName}.`,
+        });
+        return;
+      }
+
+      const previewSrc = rendered.createDataUrl();
+      setExportState({
+        kind: 'fallback',
+        forKey,
+        file,
+        blob: rendered.blob,
+        fileName: rendered.fileName,
+        previewSrc,
+        message: 'Long-press the image to save to Photos',
+      });
+    } catch (error) {
+      if (generationRef.current !== runId) {
+        return;
+      }
+      setExportState({
+        kind: 'error',
+        forKey,
+        message:
+          error instanceof Error
+            ? error.message
+            : 'Could not render 9:16 PNG share card.',
+      });
+    }
+  };
+
+  const handleSharePrepared = () => {
+    if (activeExportState.kind !== 'ready') {
+      return;
+    }
+    const runId = generationRef.current;
+    const { forKey, file, fileName, previewUrl, createDataUrl, title } =
+      activeExportState;
+
+    const sharePromise = navigator.share({
+      files: [file],
+      title,
+    });
+
+    void sharePromise.then(
+      () => {
+        if (generationRef.current !== runId) {
+          return;
+        }
+        onExportedPng?.();
+        revokeActiveUrl();
+        setExportState({
+          kind: 'saved',
+          forKey,
+          message: `Shared ${fileName}.`,
+        });
+      },
+      (error: unknown) => {
+        if (generationRef.current !== runId) {
+          return;
+        }
+        if (getErrorName(error) === 'AbortError') {
+          return;
+        }
+
+        let previewSrc: string | null;
+        try {
+          previewSrc = createDataUrl();
+        } catch {
+          previewSrc = previewUrl;
+        }
+        if (previewSrc === null) {
+          revokeActiveUrl();
+          setExportState({
+            kind: 'error',
+            forKey,
+            message: 'Share was unavailable and PNG preview could not be generated.',
+          });
+          return;
+        }
+        if (previewSrc.startsWith('data:')) {
+          revokeActiveUrl();
+        }
+        setExportState({
+          kind: 'fallback',
+          forKey,
+          file,
+          blob: file,
+          fileName,
+          previewSrc,
+          message: 'Long-press the image to save to Photos',
+        });
+      },
+    );
+  };
+
+  const handleDownloadPrepared = () => {
+    if (
+      activeExportState.kind !== 'ready' &&
+      activeExportState.kind !== 'fallback'
+    ) {
+      return;
+    }
+    const blob =
+      activeExportState.kind === 'ready'
+        ? activeExportState.file
+        : activeExportState.blob;
+    const { forKey, fileName } = activeExportState;
+    if (triggerBlobDownload(blob, fileName)) {
+      onExportedPng?.();
+      revokeActiveUrl();
+      setExportState({
+        kind: 'saved',
+        forKey,
+        message: `Saved ${fileName}.`,
+      });
+    } else {
+      setExportState({
+        kind: 'error',
+        forKey,
+        message: 'Browser download is unavailable; long-press the preview image to save.',
+      });
+    }
+  };
+
   return (
     <section
       className={
@@ -283,6 +608,36 @@ export function BlueprintCard({
 
         {phase === 'locked' && (
           <div className="blueprint-header__actions">
+            <button
+              type="button"
+              className="primary-btn png-export-btn"
+              disabled={activeExportState.kind === 'preparing'}
+              onClick={() => {
+                void handlePreparePng();
+              }}
+            >
+              {activeExportState.kind === 'preparing'
+                ? 'Preparing PNG…'
+                : 'Save 9:16 PNG'}
+            </button>
+            {activeExportState.kind === 'ready' && (
+              <>
+                <button
+                  type="button"
+                  className="primary-btn png-export-btn"
+                  onClick={handleSharePrepared}
+                >
+                  Share
+                </button>
+                <button
+                  type="button"
+                  className="secondary-btn png-export-btn"
+                  onClick={handleDownloadPrepared}
+                >
+                  Download PNG
+                </button>
+              </>
+            )}
             {onUnlockDraft && (
               <button
                 type="button"
@@ -304,6 +659,40 @@ export function BlueprintCard({
           </div>
         )}
       </header>
+
+      {phase === 'locked' && activeExportState.kind === 'saved' && (
+        <p className="png-export-status" role="status">
+          {activeExportState.message}
+        </p>
+      )}
+
+      {phase === 'locked' && activeExportState.kind === 'error' && (
+        <p className="png-export-status png-export-status--error" role="alert">
+          {activeExportState.message}
+        </p>
+      )}
+
+      {phase === 'locked' && activeExportState.kind === 'fallback' && (
+        <div className="png-export-preview">
+          <img
+            src={activeExportState.previewSrc}
+            alt={`${hero.name} 9:16 blueprint PNG`}
+            className="png-export-preview__img"
+          />
+          <p className="png-export-preview__caption">
+            {activeExportState.message}
+          </p>
+          <div className="png-export-preview__actions">
+            <button
+              type="button"
+              className="secondary-btn png-export-btn"
+              onClick={handleDownloadPrepared}
+            >
+              Download PNG
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="blueprint-section">
         <h3 className="blueprint-section__title">6-Slot Buy Order</h3>

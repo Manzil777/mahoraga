@@ -159,6 +159,28 @@ export function recordTelemetryLock(
   return next;
 }
 
+export function markLatestTelemetryLockExportedPng(
+  storage: SafeStorage,
+): TelemetryEntry[] {
+  const current = readTelemetryEntries(storage);
+  if (!readTelemetryEnabled(storage) || current.length === 0) {
+    return current;
+  }
+
+  const lastIndex = current.length - 1;
+  const latest = current[lastIndex];
+  if (!latest || latest.exportedPng) {
+    return current;
+  }
+
+  const next = [
+    ...current.slice(0, lastIndex),
+    { ...latest, exportedPng: true },
+  ];
+  storage.setItem(TELEMETRY_ENTRIES_KEY, JSON.stringify(next));
+  return next;
+}
+
 export function computeTelemetryUndoRate(
   entries: readonly TelemetryEntry[],
 ): number {
