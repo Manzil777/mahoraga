@@ -344,7 +344,8 @@ summary:focus-visible {
   gap: 0.35rem;
 }
 
-.slot-chip--hero {
+.slot-chip--hero,
+.slot-chip--enemy-last {
   grid-column: span 2;
 }
 
