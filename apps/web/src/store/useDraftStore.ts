@@ -9,6 +9,7 @@ import {
   adjustPoolWlDelta,
   readHeroPool,
   setPoolTier,
+  WL_DELTA_STEP,
   writeHeroPool,
   type HeroPoolMap,
 } from './heroPool.ts';
@@ -44,6 +45,10 @@ export type EnemySlots = readonly [
   HeroId | null,
 ];
 
+export type MatchOutcome = 'win' | 'loss';
+
+export const MATCH_FEEDBACK_TTL_MS = 2 * 60 * 60 * 1000;
+
 export interface LastMatchRecord {
   heroId: HeroId;
   role: Role;
@@ -78,6 +83,7 @@ interface StoreState {
   undoCount: number;
   recentHeroIds: HeroId[];
   lastMatch: LastMatchRecord | null;
+  pendingFeedback: LastMatchRecord | null;
   heroPool: HeroPoolMap;
   storageFallback: boolean;
   telemetryEnabled: boolean;
@@ -99,6 +105,7 @@ export interface DraftStore {
   undoCount: number;
   recentHeroIds: HeroId[];
   lastMatch: LastMatchRecord | null;
+  pendingFeedback: LastMatchRecord | null;
   heroPool: HeroPoolMap;
   storageFallback: boolean;
   telemetryEnabled: boolean;
@@ -118,6 +125,8 @@ export interface DraftStore {
   resetDraft: () => void;
   setHeroPoolTier: (heroId: HeroId, tier: HeroPoolTier | null) => void;
   adjustHeroPoolWlDelta: (heroId: HeroId, delta: number) => void;
+  recordMatchFeedback: (outcome: MatchOutcome) => boolean;
+  dismissMatchFeedback: () => void;
   setTelemetryEnabled: (enabled: boolean) => void;
   exportTelemetry: () => string;
 }
@@ -155,6 +164,27 @@ function compareIds(a: string, b: string): number {
 
 function isRole(value: unknown): value is Role {
   return typeof value === 'string' && VALID_ROLES.has(value);
+}
+
+export function isMatchFeedbackActive(
+  lastMatch: LastMatchRecord | null,
+  nowMs: number,
+  heroes: DataBundle['heroes'],
+): lastMatch is LastMatchRecord {
+  if (
+    lastMatch === null ||
+    typeof lastMatch.heroId !== 'string' ||
+    FORBIDDEN_IDS.has(lastMatch.heroId) ||
+    !Object.hasOwn(heroes, lastMatch.heroId) ||
+    !Number.isFinite(nowMs) ||
+    typeof lastMatch.lockedAtMs !== 'number' ||
+    !Number.isFinite(lastMatch.lockedAtMs) ||
+    lastMatch.lockedAtMs < 0
+  ) {
+    return false;
+  }
+  const ageMs = nowMs - lastMatch.lockedAtMs;
+  return ageMs >= 0 && ageMs < MATCH_FEEDBACK_TTL_MS;
 }
 
 function readLastMatch(storage: SafeStorage): LastMatchRecord | null {
@@ -352,6 +382,13 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
       const initialValidHeroIds = new Set<HeroId>(Object.keys(bundle.heroes));
       const recentHeroIds = readRecentHeroes(storage);
       const lastMatch = readLastMatch(storage);
+      const pendingFeedback = isMatchFeedbackActive(
+        lastMatch,
+        now(),
+        bundle.heroes,
+      )
+        ? lastMatch
+        : null;
       const heroPool = readHeroPool(storage, initialValidHeroIds);
       const telemetryEnabled = readTelemetryEnabled(storage);
       const telemetryEntries = readTelemetryEntries(storage);
@@ -366,6 +403,7 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
           undoCount: 0,
           recentHeroIds,
           lastMatch,
+          pendingFeedback,
           heroPool,
           storageFallback: storage.isFallback(),
           telemetryEnabled,
@@ -379,6 +417,11 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
   const [state, setState] = useState<StoreState>(initial.state);
   const stateRef = useRef<StoreState>(initial.state);
   const draftStartedAtRef = useRef<number | null>(null);
+  const nowRef = useRef<() => number>(now);
+
+  useEffect(() => {
+    nowRef.current = now;
+  }, [now]);
 
   useEffect(() => {
     if (draftStartedAtRef.current === null) {
@@ -390,6 +433,36 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     stateRef.current = next;
     setState(next);
   }, []);
+
+  const pendingLockedAtMs = state.pendingFeedback?.lockedAtMs ?? null;
+  useEffect(() => {
+    if (pendingLockedAtMs === null) {
+      return;
+    }
+    const remainingMs = Math.max(
+      0,
+      MATCH_FEEDBACK_TTL_MS - (nowRef.current() - pendingLockedAtMs),
+    );
+    const timer = setTimeout(() => {
+      const current = stateRef.current;
+      if (
+        current.pendingFeedback !== null &&
+        !isMatchFeedbackActive(
+          current.pendingFeedback,
+          nowRef.current(),
+          bundle.heroes,
+        )
+      ) {
+        commit({
+          ...current,
+          pendingFeedback: null,
+        });
+      }
+    }, remainingMs);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [bundle.heroes, commit, pendingLockedAtMs]);
 
   const setRole = useCallback(
     (role: Role) => {
@@ -620,6 +693,7 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
       phase: 'locked',
       hasRecordedLock: true,
       lastMatch: nextLastMatch,
+      pendingFeedback: null,
       telemetryEntries: nextTelemetryEntries,
       storageFallback: storage.isFallback(),
     });
@@ -690,6 +764,60 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     [commit, storage, validHeroIds],
   );
 
+  const recordMatchFeedback = useCallback(
+    (outcome: MatchOutcome): boolean => {
+      const current = stateRef.current;
+      const pending = current.pendingFeedback;
+      if (
+        pending === null ||
+        !isMatchFeedbackActive(pending, now(), bundle.heroes)
+      ) {
+        if (pending !== null) {
+          commit({
+            ...current,
+            pendingFeedback: null,
+          });
+        }
+        return false;
+      }
+
+      const delta = outcome === 'win' ? WL_DELTA_STEP : -WL_DELTA_STEP;
+      const nextPool = adjustPoolWlDelta(
+        current.heroPool,
+        pending.heroId,
+        delta,
+        validHeroIds,
+      );
+      if (nextPool !== current.heroPool) {
+        writeHeroPool(storage, nextPool);
+      }
+      storage.removeItem(LAST_MATCH_KEY);
+      commit({
+        ...current,
+        heroPool: nextPool,
+        lastMatch: null,
+        pendingFeedback: null,
+        storageFallback: storage.isFallback(),
+      });
+      return true;
+    },
+    [bundle.heroes, commit, now, storage, validHeroIds],
+  );
+
+  const dismissMatchFeedback = useCallback(() => {
+    const current = stateRef.current;
+    if (current.pendingFeedback === null && current.lastMatch === null) {
+      return;
+    }
+    storage.removeItem(LAST_MATCH_KEY);
+    commit({
+      ...current,
+      lastMatch: null,
+      pendingFeedback: null,
+      storageFallback: storage.isFallback(),
+    });
+  }, [commit, storage]);
+
   const setTelemetryEnabled = useCallback(
     (enabled: boolean) => {
       const current = stateRef.current;
@@ -738,6 +866,7 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     undoCount: state.undoCount,
     recentHeroIds: state.recentHeroIds,
     lastMatch: state.lastMatch,
+    pendingFeedback: state.pendingFeedback,
     heroPool: state.heroPool,
     storageFallback: state.storageFallback,
     telemetryEnabled: state.telemetryEnabled,
@@ -754,6 +883,8 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     resetDraft,
     setHeroPoolTier,
     adjustHeroPoolWlDelta,
+    recordMatchFeedback,
+    dismissMatchFeedback,
     setTelemetryEnabled,
     exportTelemetry,
   };

@@ -233,6 +233,10 @@
     padding: 0.75rem;
   }
 
+  .match-feedback-banner {
+    padding: 0.5rem 0.75rem;
+  }
+
   .desktop-grid {
     padding: 0.75rem;
   }
@@ -258,6 +262,7 @@
   .primary-btn,
   .secondary-btn,
   .update-pill__btn,
+  .match-feedback-btn,
   .settings-disclosure__summary,
   .hero-pool-disclosure__summary,
   .hero-pool-select,
@@ -269,6 +274,12 @@
   .hero-grid-tile {
     min-width: 44px;
     min-height: 44px;
+  }
+
+  .match-feedback-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .slot-chip__clear {
