@@ -2,6 +2,7 @@ import type { HeroId } from '@mahoraga/data/types';
 
 export const RECENT_HEROES_KEY = 'mahoraga_recent_v1';
 export const LAST_MATCH_KEY = 'mahoraga_last_match_v1';
+export const HERO_POOL_KEY = 'mahoraga_hero_pool_v1';
 export const MAX_RECENT_HEROES = 10;
 
 export interface KeyValueStorage {

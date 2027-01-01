@@ -2,6 +2,12 @@ import { type KeyboardEvent, type RefObject, useMemo } from 'react';
 import type { DataBundle, HeroEntry, HeroId, Role } from '@mahoraga/data/types';
 import { renderHeroBadgeSvg } from '../graphics/svgBadges.ts';
 import { rankHeroes } from '../search/heroSearch.ts';
+import {
+  formatPoolTierLabel,
+  getHeroPoolBoostHook,
+  getHeroPoolEntry,
+  type HeroPoolMap,
+} from '../store/heroPool.ts';
 import type {
   DraftSlot,
   EnemySlots,
@@ -17,6 +23,7 @@ export interface HeroPickerProps {
   laneOpponentId: HeroId | null;
   laneOpponentSource: LaneOpponentSource;
   query: string;
+  heroPool?: HeroPoolMap;
   onQueryChange: (query: string) => void;
   onSelectSlot: (slot: DraftSlot) => void;
   onSelectHero: (
@@ -87,6 +94,7 @@ export function HeroPicker({
   laneOpponentId,
   laneOpponentSource,
   query,
+  heroPool,
   onQueryChange,
   onSelectSlot,
   onSelectHero,
@@ -116,8 +124,13 @@ export function HeroPicker({
         pickedHeroIds,
         targetSlotKind: activeSlot.kind,
         limit: 4,
+        ...(heroPool !== undefined
+          ? {
+              getBoostHook: (id: HeroId) => getHeroPoolBoostHook(heroPool, id),
+            }
+          : {}),
       }),
-    [query, bundle.heroes, role, pickedHeroIds, activeSlot.kind],
+    [query, bundle.heroes, role, pickedHeroIds, activeSlot.kind, heroPool],
   );
 
   const commitHero = (targetHeroId: HeroId) => {
@@ -232,6 +245,21 @@ export function HeroPicker({
               </button>
 
               <div className="slot-chip__controls">
+                {slot.kind === 'hero' &&
+                  filledId !== null &&
+                  heroPool !== undefined &&
+                  (() => {
+                    const poolEntry = getHeroPoolEntry(heroPool, filledId);
+                    return poolEntry !== undefined ? (
+                      <span
+                        className={`pool-chip pool-chip--${poolEntry.tier}`}
+                        data-pool-tier={poolEntry.tier}
+                      >
+                        {formatPoolTierLabel(poolEntry.tier)}
+                      </span>
+                    ) : null;
+                  })()}
+
                 {slot.kind === 'enemy' && filledId !== null && (
                   <>
                     <button
@@ -315,6 +343,10 @@ export function HeroPicker({
           {matches.map((result, index) => {
             const isPicked = pickedHeroIds.has(result.hero.id);
             const primaryRole = result.hero.roles[0] ?? 'flex';
+            const poolEntry =
+              activeSlot.kind === 'hero' && heroPool !== undefined
+                ? getHeroPoolEntry(heroPool, result.hero.id)
+                : undefined;
             return (
               <li key={result.hero.id} className="match-list__item">
                 <button
@@ -343,6 +375,14 @@ export function HeroPicker({
                     </span>
                   </span>
                   <span className="match-item__tags">
+                    {poolEntry !== undefined && (
+                      <span
+                        className={`pool-chip pool-chip--${poolEntry.tier}`}
+                        data-pool-tier={poolEntry.tier}
+                      >
+                        {formatPoolTierLabel(poolEntry.tier)}
+                      </span>
+                    )}
                     <span className="match-kind">{result.matchKind}</span>
                     {isPicked && <span className="picked-tag">Picked</span>}
                   </span>
