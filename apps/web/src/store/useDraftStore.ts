@@ -8,6 +8,7 @@ import type {
 import {
   adjustPoolWlDelta,
   readHeroPool,
+  sanitizeHeroPool,
   setPoolTier,
   WL_DELTA_STEP,
   writeHeroPool,
@@ -124,6 +125,7 @@ export interface DraftStore {
   unlockDraft: () => void;
   resetDraft: () => void;
   setHeroPoolTier: (heroId: HeroId, tier: HeroPoolTier | null) => void;
+  replaceHeroPool: (nextPool: HeroPoolMap) => void;
   adjustHeroPoolWlDelta: (heroId: HeroId, delta: number) => void;
   recordMatchFeedback: (outcome: MatchOutcome) => boolean;
   dismissMatchFeedback: () => void;
@@ -742,6 +744,23 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     [commit, storage, validHeroIds],
   );
 
+  const replaceHeroPool = useCallback(
+    (nextPool: HeroPoolMap) => {
+      const sanitized = sanitizeHeroPool(
+        { version: 1, entries: nextPool },
+        validHeroIds,
+      );
+      const current = stateRef.current;
+      writeHeroPool(storage, sanitized);
+      commit({
+        ...current,
+        heroPool: sanitized,
+        storageFallback: storage.isFallback(),
+      });
+    },
+    [commit, storage, validHeroIds],
+  );
+
   const adjustHeroPoolWlDelta = useCallback(
     (heroId: HeroId, delta: number) => {
       const current = stateRef.current;
@@ -882,6 +901,7 @@ export function useDraftStore(options: UseDraftStoreOptions): DraftStore {
     unlockDraft,
     resetDraft,
     setHeroPoolTier,
+    replaceHeroPool,
     adjustHeroPoolWlDelta,
     recordMatchFeedback,
     dismissMatchFeedback,

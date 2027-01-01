@@ -8,11 +8,14 @@ import {
   isHeroPoolTier,
   type HeroPoolMap,
 } from '../store/heroPool.ts';
+import { PoolShareControls } from './PoolShareControls.tsx';
 
 export interface HeroPoolPanelProps {
   heroes: Record<HeroId, HeroEntry>;
   heroPool: HeroPoolMap;
+  validHeroIds?: ReadonlySet<HeroId>;
   onSetTier: (heroId: HeroId, tier: HeroPoolTier | null) => void;
+  onLoadPoolCode?: (rawCode: string) => boolean;
 }
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
@@ -28,7 +31,9 @@ function compareIds(a: string, b: string): number {
 export function HeroPoolPanel({
   heroes,
   heroPool,
+  validHeroIds,
   onSetTier,
+  onLoadPoolCode,
 }: HeroPoolPanelProps) {
   const sortedHeroes = useMemo(() => {
     const list: HeroEntry[] = [];
@@ -83,6 +88,14 @@ export function HeroPoolPanel({
             </div>
           ))}
         </dl>
+
+        {validHeroIds !== undefined && onLoadPoolCode !== undefined && (
+          <PoolShareControls
+            heroPool={heroPool}
+            validHeroIds={validHeroIds}
+            onLoadPoolCode={onLoadPoolCode}
+          />
+        )}
 
         <ul className="hero-pool-list" aria-label="Hero pool roster">
           {sortedHeroes.map((hero) => {
