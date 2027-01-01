@@ -790,6 +790,17 @@ kbd {
   gap: 0.35rem;
 }
 
+@media (min-width: 768px) {
+  .buy-order-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .slot-card {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
 .slot-card--boot {
   border-color: #475569;
 }
