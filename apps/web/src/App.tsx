@@ -6,6 +6,10 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import {
+  decodePoolCodePure,
+  type PoolDecodeErrorCode,
+} from '@mahoraga/data/poolCodecPure';
 import type { DataBundle, HeroId } from '@mahoraga/data/types';
 import { ARCHETYPES } from '@mahoraga/engine';
 import { BlueprintCard } from './components/BlueprintCard.tsx';
@@ -14,10 +18,21 @@ import { HeroPicker } from './components/HeroPicker.tsx';
 import { HeroPoolPanel } from './components/HeroPoolPanel.tsx';
 import { MatchFeedbackBanner } from './components/MatchFeedbackBanner.tsx';
 import { MobileBottomSheet } from './components/MobileBottomSheet.tsx';
+import { PoolOverwriteModal } from './components/PoolOverwriteModal.tsx';
 import { RoleStrip } from './components/RoleStrip.tsx';
 import { TelemetrySettings } from './components/TelemetrySettings.tsx';
 import { UpdatePill } from './components/UpdatePill.tsx';
 import { isSyntheticBundle, loadDataBundle } from './data/loadDataBundle.ts';
+import {
+  arePoolTiersEqual,
+  getHeroPoolEntry,
+  type HeroPoolMap,
+  mergeIncomingPool,
+} from './store/heroPool.ts';
+import {
+  clearPoolHash,
+  extractPoolCodeFromHash,
+} from './store/poolHash.ts';
 import type { StorageBacking } from './store/storage.ts';
 import { type DraftSlot, useDraftStore } from './store/useDraftStore.ts';
 import './styles/desktop.css';
@@ -107,13 +122,77 @@ function formatMetaPatch(patch: string): string {
   return /^\d/.test(patch) ? `v${patch}` : patch;
 }
 
+interface PoolImportError {
+  code: PoolDecodeErrorCode;
+  message: string;
+}
+
+interface PendingPoolImport {
+  incoming: HeroPoolMap;
+  rawCode: string;
+}
+
+type PoolCodeEvaluation =
+  | { kind: 'error'; code: PoolDecodeErrorCode; message: string }
+  | { kind: 'noop' }
+  | { kind: 'apply'; nextPool: HeroPoolMap; count: number }
+  | { kind: 'confirm'; incoming: HeroPoolMap; rawCode: string };
+
+function countPoolEntries(pool: HeroPoolMap): number {
+  let count = 0;
+  for (const heroId of Object.keys(pool)) {
+    if (getHeroPoolEntry(pool, heroId) !== undefined) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function evaluatePoolCode(
+  rawCode: string,
+  currentPool: HeroPoolMap,
+  validHeroIds: ReadonlySet<HeroId>,
+): PoolCodeEvaluation {
+  const decoded = decodePoolCodePure(rawCode, validHeroIds);
+  if (!decoded.ok) {
+    return {
+      kind: 'error',
+      code: decoded.code,
+      message: decoded.message,
+    };
+  }
+
+  const incoming = decoded.payload.entries;
+  if (arePoolTiersEqual(currentPool, incoming)) {
+    return { kind: 'noop' };
+  }
+
+  if (countPoolEntries(currentPool) === 0) {
+    return {
+      kind: 'apply',
+      nextPool: mergeIncomingPool(currentPool, incoming),
+      count: countPoolEntries(incoming),
+    };
+  }
+
+  return {
+    kind: 'confirm',
+    incoming,
+    rawCode,
+  };
+}
+
 export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
   const resolvedBundle = useMemo(
     () => bundle ?? loadDataBundle(),
     [bundle],
   );
+  const validHeroIds = useMemo(
+    () => new Set<HeroId>(Object.keys(resolvedBundle.heroes)),
+    [resolvedBundle.heroes],
+  );
   const isSynthetic = isSyntheticBundle(resolvedBundle);
-  const heroCount = Object.keys(resolvedBundle.heroes).length;
+  const heroCount = validHeroIds.size;
   const archetypeCount = Object.keys(ARCHETYPES).length;
 
   const store = useDraftStore({
@@ -149,6 +228,7 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
     unlockDraft,
     resetDraft,
     setHeroPoolTier,
+    replaceHeroPool,
     recordMatchFeedback,
     dismissMatchFeedback,
     setTelemetryEnabled,
@@ -157,7 +237,13 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
 
   const [query, setQuery] = useState('');
   const [isSheetOpen, setIsSheetOpen] = useState(false);
+  const [poolImportError, setPoolImportError] =
+    useState<PoolImportError | null>(null);
+  const [poolImportStatus, setPoolImportStatus] = useState<string | null>(null);
+  const [pendingPoolImport, setPendingPoolImport] =
+    useState<PendingPoolImport | null>(null);
   const pickerInputRef = useRef<HTMLInputElement | null>(null);
+  const heroPoolRef = useRef<HeroPoolMap>(heroPool);
   const isMobile = useIsMobileViewport();
   const [prevIsMobile, setPrevIsMobile] = useState(isMobile);
   if (prevIsMobile !== isMobile) {
@@ -167,7 +253,117 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
     }
   }
   const isLocked = phase === 'locked';
-  const sheetOpen = isMobile && !isLocked && isSheetOpen;
+  const isPoolModalOpen = pendingPoolImport !== null;
+  const sheetOpen = isMobile && !isLocked && !isPoolModalOpen && isSheetOpen;
+
+  useEffect(() => {
+    heroPoolRef.current = heroPool;
+  }, [heroPool]);
+
+  const processPoolCode = useCallback(
+    (rawCode: string, fromHash: boolean): boolean => {
+      const evaluation = evaluatePoolCode(
+        rawCode,
+        heroPoolRef.current,
+        validHeroIds,
+      );
+
+      if (evaluation.kind === 'error') {
+        setPendingPoolImport(null);
+        setPoolImportStatus(null);
+        setPoolImportError({
+          code: evaluation.code,
+          message: evaluation.message,
+        });
+        if (fromHash) {
+          clearPoolHash();
+        }
+        return false;
+      }
+
+      if (evaluation.kind === 'noop') {
+        setPendingPoolImport(null);
+        setPoolImportError(null);
+        setPoolImportStatus(
+          'Shared hero pool matches your current local pool — no changes made.',
+        );
+        if (fromHash) {
+          clearPoolHash();
+        }
+        return true;
+      }
+
+      if (evaluation.kind === 'apply') {
+        replaceHeroPool(evaluation.nextPool);
+        heroPoolRef.current = evaluation.nextPool;
+        setPendingPoolImport(null);
+        setPoolImportError(null);
+        setPoolImportStatus(
+          `Applied shared hero pool (${evaluation.count} ${evaluation.count === 1 ? 'hero' : 'heroes'}).`,
+        );
+        if (fromHash) {
+          clearPoolHash();
+        }
+        return true;
+      }
+
+      setPoolImportError(null);
+      setPoolImportStatus(null);
+      setIsSheetOpen(false);
+      setPendingPoolImport({
+        incoming: evaluation.incoming,
+        rawCode: evaluation.rawCode,
+      });
+      return true;
+    },
+    [replaceHeroPool, validHeroIds],
+  );
+
+  const handleLoadPoolCode = useCallback(
+    (rawCode: string): boolean => processPoolCode(rawCode, false),
+    [processPoolCode],
+  );
+
+  const handleConfirmPoolOverwrite = useCallback(() => {
+    if (pendingPoolImport === null) {
+      return;
+    }
+    const merged = mergeIncomingPool(
+      heroPoolRef.current,
+      pendingPoolImport.incoming,
+    );
+    replaceHeroPool(merged);
+    heroPoolRef.current = merged;
+    setPendingPoolImport(null);
+    setPoolImportError(null);
+    setPoolImportStatus(
+      'Replaced local hero pool (local W/L kept for retained heroes).',
+    );
+    clearPoolHash();
+  }, [pendingPoolImport, replaceHeroPool]);
+
+  const handleCancelPoolOverwrite = useCallback(() => {
+    setPendingPoolImport(null);
+    clearPoolHash();
+  }, []);
+
+  useEffect(() => {
+    const consumeCurrentHash = () => {
+      if (typeof window === 'undefined') {
+        return;
+      }
+      const rawCode = extractPoolCodeFromHash(window.location.hash);
+      if (rawCode !== null) {
+        processPoolCode(rawCode, true);
+      }
+    };
+
+    consumeCurrentHash();
+    window.addEventListener('hashchange', consumeCurrentHash);
+    return () => {
+      window.removeEventListener('hashchange', consumeCurrentHash);
+    };
+  }, [processPoolCode]);
 
   const handleSelectSlot = useCallback(
     (slot: DraftSlot) => {
@@ -209,7 +405,7 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (sheetOpen) {
+      if (sheetOpen || isPoolModalOpen) {
         return;
       }
 
@@ -272,6 +468,7 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
     handleLockBlueprint,
     heroId,
     isMobile,
+    isPoolModalOpen,
     laneOpponentId,
     phase,
     sheetOpen,
@@ -296,6 +493,37 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
       {storageFallback && (
         <div className="storage-banner" role="status">
           Browser storage unavailable — using in-memory state for this session.
+        </div>
+      )}
+
+      {poolImportError !== null && (
+        <div className="pool-import-banner pool-import-banner--error" role="alert">
+          <span className="pool-import-banner__text">
+            Could not load hero pool ({poolImportError.code}):{' '}
+            {poolImportError.message}
+          </span>
+          <button
+            type="button"
+            className="pool-import-banner__dismiss"
+            aria-label="Dismiss pool import error"
+            onClick={() => setPoolImportError(null)}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {poolImportStatus !== null && (
+        <div className="pool-import-banner pool-import-banner--status" role="status">
+          <span className="pool-import-banner__text">{poolImportStatus}</span>
+          <button
+            type="button"
+            className="pool-import-banner__dismiss"
+            aria-label="Dismiss pool import status"
+            onClick={() => setPoolImportStatus(null)}
+          >
+            ×
+          </button>
         </div>
       )}
 
@@ -329,7 +557,9 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
             <HeroPoolPanel
               heroes={resolvedBundle.heroes}
               heroPool={heroPool}
+              validHeroIds={validHeroIds}
               onSetTier={setHeroPoolTier}
+              onLoadPoolCode={handleLoadPoolCode}
             />
             <TelemetrySettings
               telemetryEnabled={telemetryEnabled}
@@ -443,6 +673,15 @@ export function App({ bundle, storage, now, pwaUpdate }: AppProps = {}) {
           onSelectHero={handleSelectHero}
           onClose={() => setIsSheetOpen(false)}
           disabled={isLocked}
+        />
+      )}
+
+      {pendingPoolImport !== null && (
+        <PoolOverwriteModal
+          localPool={heroPool}
+          incomingPool={pendingPoolImport.incoming}
+          onConfirm={handleConfirmPoolOverwrite}
+          onCancel={handleCancelPoolOverwrite}
         />
       )}
     </div>

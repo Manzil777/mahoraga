@@ -285,3 +285,87 @@ export function formatWlDelta(delta: number | undefined): string | null {
   }
   return clamped > 0 ? `+${clamped.toFixed(2)}` : clamped.toFixed(2);
 }
+
+export function arePoolTiersEqual(a: HeroPoolMap, b: HeroPoolMap): boolean {
+  const keysA: HeroId[] = [];
+  for (const heroId of Object.keys(a)) {
+    if (getHeroPoolEntry(a, heroId) !== undefined) {
+      keysA.push(heroId);
+    }
+  }
+
+  let countB = 0;
+  for (const heroId of Object.keys(b)) {
+    if (getHeroPoolEntry(b, heroId) !== undefined) {
+      countB += 1;
+    }
+  }
+
+  if (keysA.length !== countB) {
+    return false;
+  }
+
+  for (const heroId of keysA) {
+    const entryA = getHeroPoolEntry(a, heroId);
+    const entryB = getHeroPoolEntry(b, heroId);
+    if (entryA === undefined || entryB === undefined || entryA.tier !== entryB.tier) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+export function mergeIncomingPool(
+  local: HeroPoolMap,
+  incoming: HeroPoolMap,
+): HeroPoolMap {
+  const next = createEmptyHeroPool();
+  const sortedIds = Object.keys(incoming).sort(compareIds);
+
+  for (const heroId of sortedIds) {
+    const incomingEntry = getHeroPoolEntry(incoming, heroId);
+    if (incomingEntry === undefined) {
+      continue;
+    }
+    const localEntry = getHeroPoolEntry(local, heroId);
+    if (
+      incomingEntry.wlDelta !== undefined &&
+      Number.isFinite(incomingEntry.wlDelta)
+    ) {
+      next[heroId] = {
+        tier: incomingEntry.tier,
+        wlDelta: clampWlDelta(incomingEntry.wlDelta),
+      };
+    } else if (
+      localEntry?.wlDelta !== undefined &&
+      Number.isFinite(localEntry.wlDelta)
+    ) {
+      next[heroId] = {
+        tier: incomingEntry.tier,
+        wlDelta: clampWlDelta(localEntry.wlDelta),
+      };
+    } else {
+      next[heroId] = { tier: incomingEntry.tier };
+    }
+  }
+
+  return next;
+}
+
+export function stripWlDeltaForShare(pool: HeroPoolMap): PoolPayload {
+  const entries = Object.create(null) as Record<HeroId, PoolPayloadEntry>;
+  const sortedIds = Object.keys(pool).sort(compareIds);
+
+  for (const heroId of sortedIds) {
+    const entry = getHeroPoolEntry(pool, heroId);
+    if (entry !== undefined) {
+      entries[heroId] = { tier: entry.tier };
+    }
+  }
+
+  return {
+    version: 1,
+    entries,
+  };
+}

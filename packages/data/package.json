@@ -6,7 +6,8 @@
   "exports": {
     "./types": "./types.ts",
     "./schemas": "./schemas.ts",
-    "./poolCodec": "./poolCodec.ts"
+    "./poolCodec": "./poolCodec.ts",
+    "./poolCodecPure": "./poolCodecPure.ts"
   },
   "dependencies": {
     "zod": "4.6.7"
