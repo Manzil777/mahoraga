@@ -662,4 +662,113 @@ describe('Desktop Fast Mode UI (slice 17)', () => {
     expect(fullText).not.toContain('Save 9:16 PNG');
     expect(fullText).not.toContain('Full Draft');
   });
+
+  it('focuses hero search on / from non-text inputs including the telemetry checkbox, but not from text-entry controls', () => {
+    const bundle = createSyntheticWebBundle();
+    render(<App bundle={bundle} storage={createMemoryStorage().backing} />);
+
+    const search = screen.getByLabelText(/Search for/i) as HTMLInputElement;
+    const settingsSummary = screen.getByText('Settings');
+    fireEvent.click(settingsSummary);
+
+    // Real telemetry checkbox must not block `/`
+    const telemetryCheckbox = screen.getByLabelText(
+      'Enable Local Playtest Telemetry',
+    ) as HTMLInputElement;
+    telemetryCheckbox.focus();
+    expect(document.activeElement).toBe(telemetryCheckbox);
+    const checkboxSlash = new KeyboardEvent('keydown', {
+      key: '/',
+      bubbles: true,
+      cancelable: true,
+    });
+    fireEvent(telemetryCheckbox, checkboxSlash);
+    expect(checkboxSlash.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(search);
+
+    // Other non-text input types must also allow `/` to focus search
+    const scratch = document.createElement('div');
+    document.body.appendChild(scratch);
+    try {
+      const nonTextTypes = [
+        'radio',
+        'button',
+        'submit',
+        'reset',
+        'range',
+        'color',
+        'file',
+        'image',
+      ];
+      for (const type of nonTextTypes) {
+        const input = document.createElement('input');
+        input.type = type;
+        scratch.appendChild(input);
+        input.focus();
+        const event = new KeyboardEvent('keydown', {
+          key: '/',
+          bubbles: true,
+          cancelable: true,
+        });
+        fireEvent(input, event);
+        expect(event.defaultPrevented, `expected / to focus search from input[type=${type}]`).toBe(true);
+        expect(document.activeElement).toBe(search);
+        input.remove();
+      }
+
+      // Text inputs, textarea, select, and contentEditable must NOT steal focus on `/`
+      const textInput = document.createElement('input');
+      const typedTextInput = document.createElement('input');
+      typedTextInput.type = 'text';
+      const searchLikeInput = document.createElement('input');
+      searchLikeInput.type = 'email';
+      const textarea = document.createElement('textarea');
+      const select = document.createElement('select');
+      const editableDiv = document.createElement('div');
+      editableDiv.contentEditable = 'true';
+      editableDiv.tabIndex = 0;
+
+      // jsdom does not always compute isContentEditable from the property alone.
+      const editableControls: HTMLElement[] = [
+        textInput,
+        typedTextInput,
+        searchLikeInput,
+        textarea,
+        select,
+        editableDiv,
+      ];
+      for (const control of editableControls) {
+        scratch.appendChild(control);
+        control.focus();
+        const event = new KeyboardEvent('keydown', {
+          key: '/',
+          bubbles: true,
+          cancelable: true,
+        });
+        fireEvent(control, event);
+        if (control === editableDiv && !editableDiv.isContentEditable) {
+          // Verify contentEditable when the DOM reports isContentEditable === true.
+          Object.defineProperty(editableDiv, 'isContentEditable', {
+            configurable: true,
+            value: true,
+          });
+          editableDiv.focus();
+          const retryEvent = new KeyboardEvent('keydown', {
+            key: '/',
+            bubbles: true,
+            cancelable: true,
+          });
+          fireEvent(editableDiv, retryEvent);
+          expect(retryEvent.defaultPrevented).toBe(false);
+          expect(document.activeElement).toBe(editableDiv);
+        } else {
+          expect(event.defaultPrevented, `expected / ignored inside ${control.tagName}`).toBe(false);
+          expect(document.activeElement).toBe(control);
+        }
+        control.remove();
+      }
+    } finally {
+      scratch.remove();
+    }
+  });
 });
